@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use run_journal::{Journal, Launch, Session};
 use runvil::effect::Round;
-use runvil::harness::{InferenceBroker, Packs, Record, RunId, RunMeta, RunRecorder, Timer};
+use runvil::harness::{InferenceBroker, PieceSink, Record, RunId, RunMeta, RunRecorder, Timer};
 use runvil::metrics::{CallMetrics, ClientTiming};
 use runvil::model::{
     Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
@@ -131,15 +131,17 @@ impl Phase {
         let script = Arc::new(Script::new(replies, true));
         let reads = Arc::new(AtomicUsize::new(0));
         let tee = Arc::new(Tee::new(Arc::new(Null)));
-        let host = Arc::new(Host {
-            packs: Packs::new(desk(&reads)),
-            prompts: finder(source),
-            timer: Arc::new(Clock { now: FIRST_START }),
-        });
+        let packs = desk(&reads);
+        let host = Host::builder(finder(source))
+            .with_rust_plugin(move |registry| {
+                *registry = packs;
+                Ok(())
+            })
+            .build();
         let prompt = host.parse(PROMPT).unwrap();
         let setup = RunSetup {
             has_user: true,
-            ..RunSetup::new(tee.clone(), script.clone())
+            ..RunSetup::new(tee.clone(), script.clone(), Clock { now: FIRST_START })
         };
         let harness = Harness::new(host, prompt, setup);
         Phase {
@@ -220,7 +222,7 @@ impl Phase {
         };
         let script = Arc::new(script);
         let reads = Arc::new(AtomicUsize::new(0));
-        let setup = session.setup(script.clone());
+        let setup = session.setup(script.clone(), Arc::new(Clock { now }));
         let tee = Arc::new(Tee::new(Arc::clone(&setup.recorder)));
         let setup = RunSetup {
             recorder: tee.clone(),
@@ -228,7 +230,7 @@ impl Phase {
             ..setup
         };
         let harness = session
-            .harness(desk(&reads), finder(source), Arc::new(Clock { now }), setup)
+            .harness(desk(&reads), finder(source), setup)
             .unwrap();
         Phase {
             control: harness.control(),
@@ -337,6 +339,10 @@ impl InferenceBroker for Script {
         Box::pin(async move { catalog.ok_or_else(unavailable) })
     }
 
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
     fn chat(
         &self,
         _binding: ModelBinding,
@@ -344,6 +350,7 @@ impl InferenceBroker for Script {
         tools: Vec<ToolSchema>,
         _options: CompletionOptions,
         _round: Round,
+        _on_piece: Option<PieceSink>,
     ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
         let shown = messages
             .iter()

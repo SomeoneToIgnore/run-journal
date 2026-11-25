@@ -3,7 +3,7 @@ use std::fmt;
 use std::future::pending;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use runvil::harness::{InferenceBroker, Packs, Record, RecordKind, RunId, Timer};
+use runvil::harness::{InferenceBroker, Record, RecordKind, RunId, Timer};
 use runvil::plugin::PackRegistry;
 use runvil::{
     Error, Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup, Timestamp, ToolInfo,
@@ -33,7 +33,7 @@ impl Session {
     }
 
     #[must_use]
-    pub fn setup(&self, broker: Arc<dyn InferenceBroker>) -> RunSetup {
+    pub fn setup(&self, broker: Arc<dyn InferenceBroker>, timer: Arc<dyn Timer>) -> RunSetup {
         RunSetup {
             args: self.shared.launch.args.clone(),
             selected_model: self.shared.launch.model.clone(),
@@ -41,6 +41,7 @@ impl Session {
             ..RunSetup::new(
                 Arc::new(JournalRecorder::new(Arc::clone(&self.shared))),
                 Arc::new(JournalBroker::new(Arc::clone(&self.shared), broker)),
+                Arc::new(JournalTimer::new(Arc::clone(&self.shared), timer)),
             )
         }
     }
@@ -49,16 +50,17 @@ impl Session {
         &self,
         packs: PackRegistry,
         prompts: Arc<dyn PromptFinder>,
-        timer: Arc<dyn Timer>,
         setup: RunSetup,
     ) -> Result<Harness, Error> {
-        let host = Host {
-            packs: Packs::new(packs::wrap(&self.shared, packs)?),
-            prompts,
-            timer: Arc::new(JournalTimer::new(Arc::clone(&self.shared), timer)),
-        };
+        let packs = packs::wrap(&self.shared, packs)?;
+        let host = Host::builder(prompts)
+            .with_rust_plugin(move |registry| {
+                *registry = packs;
+                Ok(())
+            })
+            .build();
         let prompt = host.parse(&self.shared.launch.prompt)?;
-        let harness = Harness::new(Arc::new(host), prompt, setup);
+        let harness = Harness::new(host, prompt, setup);
         self.shared.state().control = Some(harness.control());
         Ok(harness)
     }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use runvil::effect::Round;
-use runvil::harness::InferenceBroker;
+use runvil::harness::{InferenceBroker, PieceSink};
 use runvil::model::{
     Completion, CompletionOptions, Message, ModelBinding, ModelCatalog, ToolSchema,
 };
@@ -26,6 +26,10 @@ impl InferenceBroker for JournalBroker {
         self.inner.models()
     }
 
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
     fn chat(
         &self,
         binding: ModelBinding,
@@ -33,12 +37,13 @@ impl InferenceBroker for JournalBroker {
         tools: Vec<ToolSchema>,
         options: CompletionOptions,
         round: Round,
+        on_piece: Option<PieceSink>,
     ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
         let shared = Arc::clone(&self.shared);
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
             let claim = shared.claim_round(round.id.get());
-            let live = || inner.chat(binding, messages, tools, options, round);
+            let live = || inner.chat(binding, messages, tools, options, round, on_piece);
             shared
                 .answer(claim, answer::chat, live, answer::of_chat)
                 .await

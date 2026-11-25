@@ -6,6 +6,11 @@ uses:
   - user
   - std
   - web
+args:
+  type: object
+  properties:
+    root:
+      type: string
 ---
 
 ## Conversation
@@ -35,7 +40,7 @@ tools.offer('std/dir')
 tools.offer('std/grep')
 tools.offer(tools.adhoc({ name = 'web_fetch', description = page.description, parameters = page.parameters }, fetch))
 local guide = 'A fetched page holds only its main article when its extraction line says readability. When that text lacks what you look for, fetch the same URL again with raw set to true, which returns the whole page. Never repeat a call with the same arguments.'
-local root = ui().workspace_root
+local root = args.root
 if root then
   guide = 'The directory ' .. root .. ' holds real files, mounted read-only. Give every tool an absolute path. ' .. guide
 end

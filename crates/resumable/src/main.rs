@@ -9,22 +9,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
 
-use harness_gateway_client::{GatewayBroker, GatewayEndpoint, GatewaySearch, SecretString};
-use plugin_web::SEARCH_PROVIDER;
-use run_journal::{Journal, Launch, Session};
-use runvil::effect::Round;
-use runvil::harness::{InferenceBroker, Timer, insert_plugin_dir};
-use runvil::model::{
-    Completion, CompletionOptions, Message, ModelBinding, ModelCatalog, ToolSchema,
-    make_completion_error, phrase,
+use harness_gateway_client::{
+    GatewayBroker, GatewayEndpoint, SecretString, TokioTimer, provide_gateway_resources,
 };
-use runvil::plugin::{HostServices, PackRegistry, ServiceKey, TOKIO_RUNTIME};
+use run_journal::{Journal, Launch, Session};
+use runvil::harness::{HostResources, InferenceBroker, OfflineBroker, insert_plugin_dir};
+use runvil::plugin::PackRegistry;
 use runvil::vfs::{RealBackend, VfsRef, Writability};
-use runvil::{BoxFuture, Error, ErrorCode, RunReport, RunSetup};
-use serde_json::Value;
-use tokio::runtime::Handle;
+use runvil::{Error, ErrorCode, RunReport, RunSetup};
+use serde_json::json;
 use tokio::signal;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -58,10 +52,10 @@ async fn run(journal: &Path, prompt: &Path) -> Result<ExitCode, Failure> {
         .and_then(|name| name.to_str())
         .ok_or("the prompt path names no file")?;
     let folder = prompt.parent().map(Path::to_owned).unwrap_or_default();
-    let (vfs, workspace_roots) = files()?;
+    let (vfs, root) = files()?;
     let gateway = gateway()?;
-    let session = open(journal, name).await?;
-    let setup = session.setup(broker(gateway.clone()));
+    let session = open(journal, name, arguments(root.as_deref())).await?;
+    let setup = session.setup(broker(gateway.clone()), Arc::new(TokioTimer));
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
     let screen = Arc::new(Screen::new(
         Arc::clone(&setup.recorder),
@@ -72,13 +66,11 @@ async fn run(journal: &Path, prompt: &Path) -> Result<ExitCode, Failure> {
         recorder: screen.clone(),
         has_user: true,
         vfs,
-        workspace_roots,
         ..setup
     };
     let harness = session.harness(
         packs(gateway)?,
         Arc::new(move |name: &str| find(&folder, name)),
-        Arc::new(Clock),
         setup,
     )?;
     let control = harness.control();
@@ -139,23 +131,34 @@ async fn run(journal: &Path, prompt: &Path) -> Result<ExitCode, Failure> {
     }
 }
 
-async fn open(journal: &Path, name: &str) -> Result<Session, Failure> {
+async fn open(journal: &Path, name: &str, args: String) -> Result<Session, Failure> {
     let journal = Journal::open(journal).await?;
     match journal.unfinished().await? {
-        Some((run, launch)) if launch.prompt == name => {
+        Some((run, launch)) if launch.prompt == name && launch.args == args => {
             eprintln!("resuming run {run}");
             Ok(journal.resume(run).await?)
         }
+        Some((run, launch)) if launch.prompt == name => Err(Failure::from(format!(
+            "the journal's unfinished run {run} has the arguments {}, not {args}; set RUNVIL_FILES as that run had it, or pass another journal",
+            launch.args
+        ))),
         Some((run, launch)) => Err(Failure::from(format!(
             "the journal's unfinished run {run} is of prompt {}, not {name}; pass that prompt or another journal",
             launch.prompt
         ))),
         None => Ok(journal.start(Launch {
             prompt: name.to_owned(),
-            args: "{}".to_owned(),
+            args,
             model: env::var("RUNNER_MODEL").ok(),
         })),
     }
+}
+
+fn arguments(root: Option<&Path>) -> String {
+    root.and_then(Path::to_str).map_or_else(
+        || "{}".to_owned(),
+        |root| json!({ "root": root }).to_string(),
+    )
 }
 
 fn finish(report: Result<RunReport, Error>) -> Result<ExitCode, Failure> {
@@ -194,13 +197,13 @@ fn interrupts() -> UnboundedReceiver<()> {
     receiver
 }
 
-fn files() -> Result<(VfsRef, Vec<PathBuf>), Failure> {
+fn files() -> Result<(VfsRef, Option<PathBuf>), Failure> {
     let Some(directory) = env::var_os("RUNVIL_FILES") else {
-        return Ok((VfsRef::default(), Vec::new()));
+        return Ok((VfsRef::default(), None));
     };
     let (vfs, root) = mount(Path::new(&directory))?;
     eprintln!("real files: {}, read-only", root.display());
-    Ok((vfs, vec![root]))
+    Ok((vfs, Some(root)))
 }
 
 fn mount(directory: &Path) -> Result<(VfsRef, PathBuf), Failure> {
@@ -231,21 +234,11 @@ fn gateway() -> Result<Option<Gateway>, Failure> {
 }
 
 fn packs(gateway: Option<Gateway>) -> Result<PackRegistry, Failure> {
-    let mut services = HostServices::new();
-    services.provide(
-        &ServiceKey::<Handle>::new(TOKIO_RUNTIME),
-        Arc::new(Handle::current()),
-    )?;
-    if let Some((endpoint, key)) = gateway {
-        services.provide(
-            &SEARCH_PROVIDER,
-            Arc::new(GatewaySearch::new(endpoint, key)),
-        )?;
-    }
+    let mut resources = HostResources::new();
+    provide_gateway_resources(&mut resources, move || gateway.clone())?;
     let mut registry = PackRegistry::new();
-    plugin_web::install(&mut registry, Value::Null, &services)?;
     if let Ok(directory) = env::var("RUNVIL_PLUGINS") {
-        let report = insert_plugin_dir(&mut registry, Path::new(&directory))?;
+        let report = insert_plugin_dir(&mut registry, Path::new(&directory), &resources)?;
         for failure in report.failures() {
             eprintln!("a Plugin was not loaded: {}", failure.message);
         }
@@ -256,7 +249,7 @@ fn packs(gateway: Option<Gateway>) -> Result<PackRegistry, Failure> {
 fn broker(gateway: Option<Gateway>) -> Arc<dyn InferenceBroker> {
     match gateway {
         Some((endpoint, key)) => Arc::new(GatewayBroker::new(endpoint, key)),
-        None => Arc::new(Offline),
+        None => Arc::new(OfflineBroker),
     }
 }
 
@@ -270,34 +263,6 @@ fn find(folder: &Path, name: &str) -> Result<String, Error> {
         };
         Error::new(code, format!("{}: {failure}", path.display()), code.prose())
     })
-}
-
-struct Offline;
-
-impl InferenceBroker for Offline {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        Box::pin(async { Ok(ModelCatalog::empty()) })
-    }
-
-    fn chat(
-        &self,
-        _binding: ModelBinding,
-        _messages: Vec<Message>,
-        _tools: Vec<ToolSchema>,
-        _options: CompletionOptions,
-        _round: Round,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-        let code = ErrorCode::Unavailable;
-        Box::pin(async move { Err(make_completion_error(code, phrase(code))) })
-    }
-}
-
-struct Clock;
-
-impl Timer for Clock {
-    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-        Box::pin(tokio::time::sleep(duration))
-    }
 }
 
 #[cfg(unix)]
