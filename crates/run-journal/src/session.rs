@@ -16,7 +16,6 @@ use crate::answer;
 use crate::broker::JournalBroker;
 use crate::db::{Db, Stored};
 use crate::journal::Launch;
-use crate::normalize::normalize;
 use crate::packs;
 use crate::recorder::JournalRecorder;
 use crate::timer::JournalTimer;
@@ -84,19 +83,11 @@ impl Session {
             ),
             None => (None, None, None, Vec::new()),
         };
-        let old = old
-            .into_iter()
-            .map(|stored| {
-                let mut compared = stored.record.payload.clone();
-                normalize(&mut compared);
-                Old { stored, compared }
-            })
-            .collect::<Vec<_>>();
         let answers = old
             .iter()
             .enumerate()
-            .filter(|(_, old)| old.stored.record.kind == RecordKind::Answer)
-            .map(|(index, old)| (key(&old.stored.record), index))
+            .filter(|(_, old)| old.record.kind == RecordKind::Answer)
+            .map(|(index, old)| (key(&old.record), index))
             .collect::<HashMap<_, _>>();
         let total = old.len();
         let (progress, _) = watch::channel(Progress {
@@ -234,12 +225,14 @@ impl Shared {
             state.next_seq += 1;
             return Observed::Live { seq, answer };
         }
-        let mut produced = record.payload.clone();
-        normalize(&mut produced);
-        let held = &state.old[state.cursor];
-        let kept = &held.stored.record;
-        if (kept.kind, &kept.task_id, kept.task_seq, &held.compared)
-            != (record.kind, &record.task_id, record.task_seq, &produced)
+        let kept = &state.old[state.cursor].record;
+        if (kept.kind, &kept.task_id, kept.task_seq, &kept.payload)
+            != (
+                record.kind,
+                &record.task_id,
+                record.task_seq,
+                &record.payload,
+            )
         {
             self.progress
                 .send_modify(|progress| progress.diverged = true);
@@ -313,7 +306,6 @@ impl Shared {
         let tools = set
             .and_then(|set| {
                 state.old[turn]
-                    .stored
                     .record
                     .payload
                     .get("Render")?
@@ -417,7 +409,7 @@ impl Progress {
 struct State {
     run: Option<i64>,
     started_at: Option<Timestamp>,
-    old: Vec<Old>,
+    old: Vec<Stored>,
     answers: HashMap<Key, usize>,
     cursor: usize,
     next_seq: u64,
@@ -427,11 +419,6 @@ struct State {
     renders: HashMap<String, Render>,
     stash: HashMap<Key, Value>,
     control: Option<RunControl>,
-}
-
-struct Old {
-    stored: Stored,
-    compared: Value,
 }
 
 struct Render {
@@ -487,7 +474,7 @@ impl State {
         let Some(turn) = key.as_ref().and_then(|key| self.answers.get(key)).copied() else {
             return Claim::Live { key };
         };
-        let stored = &self.old[turn].stored;
+        let stored = &self.old[turn];
         if stored.record.payload == "Dropped" {
             return Claim::Dropped { turn };
         }
@@ -509,7 +496,7 @@ impl State {
             .iter()
             .take_while(|old| message(old))
         {
-            let text = old.stored.record.payload.get("text");
+            let text = old.record.payload.get("text");
             if let Some(text) = text.and_then(Value::as_str) {
                 let _ = control.send(text.to_owned());
             }
@@ -523,8 +510,8 @@ fn key(record: &Record) -> Key {
     (record.task_id.clone(), record.task_seq)
 }
 
-fn message(old: &Old) -> bool {
-    let record = &old.stored.record;
+fn message(old: &Stored) -> bool {
+    let record = &old.record;
     record.kind == RecordKind::Event
         && record.task_id == "0"
         && record.payload.get("kind").and_then(Value::as_str) == Some("inbox_message")

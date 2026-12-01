@@ -3,7 +3,6 @@ mod broker;
 mod db;
 mod error;
 mod journal;
-mod normalize;
 mod packs;
 mod recorder;
 mod session;

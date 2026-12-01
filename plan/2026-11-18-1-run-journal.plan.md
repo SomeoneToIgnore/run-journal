@@ -19,7 +19,7 @@ todos:
     status: completed
   - id: step6-seed
     content: "Step 6: pass the recorded seed back through the Harness, then compare records exactly"
-    status: pending
+    status: completed
   - id: step7-files
     content: "Step 7: keep a run's files across exits"
     status: pending
@@ -49,16 +49,18 @@ This plan keeps a journal of the run in a file and resumes the run from it in a 
 Nothing is restored: the run starts again from its first line, and every answer it had comes back from the journal instead of from a model or a tool.
 The Engine is deterministic for the same inputs, so the run reaches the state it had.
 
-Steps 1 to 5, 11, and 12 are built and pass their checks.
-Steps 6 to 10 are open.
+Steps 1 to 6, 11, and 12 are built and pass their checks.
+Steps 7 to 10 are open.
 
 ## Notes
 
 - Repository: `/Users/someonetoignore/work/cppalliance/run-journal`, a Rust workspace of two crates.
   Every path in this plan is relative to its root, unless the text names another repository.
 - Crates: `crates/run-journal` is the library, and `crates/resumable` is the command-line Host.
-- The Harness: `runvil`, `harness-gateway-client`, and `plugin-web` come from `cppalliance/runvil-harness` at `db4cf1f4` (`Cargo.toml` lines 13 to 15).
-  Harness paths in this plan are relative to that repository at that commit.
+- The Harness: `runvil` and `harness-gateway-client` come from the branch `kb/run-seed` of the fork `SomeoneToIgnore/runvil-harness` (`Cargo.toml` lines 13 to 14), which `Cargo.lock` pins at `ae59ad54`.
+  That branch is `cppalliance/runvil-harness` at `79515462` with the one commit of step 6, and it is rebased onto that repository's `master` from time to time.
+  A rebase leaves the commits that older `Cargo.lock` files pin off the branch, so those files resolve only where Cargo has fetched the commit before.
+  Harness paths in this plan are relative to that repository; line numbers in steps 1 to 5, 11, and 12 are at `db4cf1f4`, and the rest are at `79515462`.
 - Toolchain: Rust 1.99 (`rust-toolchain.toml`), as the Harness pins.
 - Build: `cargo build --workspace`.
 - Tests: `cargo test --workspace`.
@@ -142,10 +144,10 @@ Steps 6 to 10 are open.
 - **Every replayed record is compared.**
   The comparison covers the kind, the task, the position, and the payload.
   It is the one defense against a changed prompt, a changed Pack, or a wrong pairing.
-- **The guard nonce is blanked before the comparison.**
-  The Harness draws a new seed for every run (`crates/harness-internal/runner/src/prepare.rs` line 46), and the nonce derives from the seed.
-  The 32 digits after `untrusted_input_` are blanked on both sides (`crates/run-journal/src/normalize.rs` lines 12 to 36).
-  Step 6 removes this.
+- **A resume runs on the seed the run began with, so records compare exactly.**
+  The journal stores the seed the Harness drew, and `Session::setup` passes it back through `RunSetup::seed` (`crates/run-journal/src/session.rs` line 39).
+  The guard nonce and the `math.random` draws derive from the seed, so the replay produces them as the first start did.
+  Payloads compare as they are (`session.rs` lines 228 to 230).
 - **A message is sent again when the cursor reaches its event.**
   An `inbox_message` on task `0` is always a message the Host sent, as the Harness's own plan says (`plan/2026-11-08-2-run-inbox-user-pack.plan.md` line 237).
   Messages that follow each other are sent together (`session.rs` lines 488 to 504).
@@ -163,7 +165,8 @@ Steps 6 to 10 are open.
   It is async, and Workshop's run log already uses the same version with the same features off (`runvil-workshop/Cargo.toml` lines 115 to 121).
   That manifest says the default features bring a C build; whether the rest of Turso builds native code is not checked.
 - **One `Host` for each run.**
-  The Packs and the timer sit on `Host`, so each run that a journal serves gets its own.
+  The Packs sit on `Host`, so each run that a journal serves gets its own.
+  The timer is part of `RunSetup`, which is one for each run too.
 - **The model catalog is read live.**
   A resumed run binds whatever the broker lists now.
   Step 8 changes this.
@@ -183,21 +186,22 @@ Steps 6 to 10 are open.
   The screen shows each `log` line under `note> `, live and replayed (`crates/resumable/src/screen.rs` lines 77 to 83).
   The next message starts another `models.loop` call, with its own 24 rounds.
 - **`/draw` in `prompts/agent.md` shows what `math.random` does to a resume.**
-  The line `/draw` is not sent to the model: the prompt logs one number from `math.random` (lines 44 to 45).
-  Lua seeds its generator in each process, so the replay logs another number, and the resume is refused at that record.
-  A number that the model makes up is part of its answer, so it replays from the journal and shows nothing of this limit.
-  A prompt that needs draws that replay seeds the generator from `sys.when`, the run's start time, which the journal gives back on a resume: `math.randomseed(tonumber((sys.when:gsub('%D', ''))))`.
+  The line `/draw` is not sent to the model: the prompt logs one number from `math.random` (lines 56 to 57).
+  The Engine seeds the generator of each section VM from the run's seed, and a resume passes that seed back, so the replay logs the same number.
 - **One real directory is mounted read-only at its own path.**
   The path the operator types, the path the model gives a tool, and the path on the disk are then one path.
   The rest of the run's files stay in memory, so a real path outside the directory reads as not found.
   Workshop's demo mounts are built the same way (`runvil-workshop/crates/workshop/server/src/agents/language_guide.rs` lines 62 to 65).
-  The directory is the run's first workspace root, so a prompt reads it from `ui().workspace_root`.
-- **The journal does not store the mount.**
+  The command-line Host passes the directory as the run's argument `root`, and `prompts/agent.md` declares that argument and reads it as `args.root` (lines 9 to 13 and 43).
+  The Harness at `79515462` has no `ui()` and no workspace roots.
+- **The journal stores the mount's path, not its files.**
+  The path is part of the run's arguments, which the journal stores with the run.
   A replayed tool answer comes from the journal, so the replay reads no real file and fetches no page.
-  A resume takes `RUNVIL_FILES` from its own command, and the comparison refuses a resume whose prompt names another directory.
-- **The web Pack is linked into the command-line Host.**
-  `plugin-web` is a crate of the Harness repository, and Workshop links it the same way (`runvil-workshop/crates/workshop/server/src/agents.rs` line 172).
-  A fetch leaves from the command-line Host's own process, and a search goes through the Gateway.
+  A resume whose `RUNVIL_FILES` gives other arguments is refused before the run starts (`crates/resumable/src/main.rs` lines 134 to 162).
+- **The web Pack is a library Plugin.**
+  `runvil-plugin-web` builds it, and the command-line Host loads it from `RUNVIL_PLUGINS` beside the std Plugin (`crates/resumable/src/main.rs` lines 236 to 247).
+  The Host offers its Plugins the Gateway's search as the resource `runvil/web-search`, through `provide_gateway_resources`.
+  A fetch leaves from the Plugin, inside the command-line Host's process, and a search goes through the Gateway.
 - **`run.sh` gives a run real files and web pages by default.**
   With no prompt named, it runs `prompts/agent.md`.
   With `RUNVIL_FILES` not set, it mounts `~/Downloads` when that directory exists.
@@ -205,7 +209,7 @@ Steps 6 to 10 are open.
   The command-line Host has no default of its own: it mounts only the directory that `RUNVIL_FILES` names.
   The limit on a mounted directory and `web/fetch` in one run is therefore the default case.
 - **`prompts/agent.md` fetches the whole page when the article is thin.**
-  `web/fetch` returns the main article of a page, and renders the whole page only when the article is under 100 bytes (`crates/plugin-web/src/response.rs` lines 15 and 162).
+  `web/fetch` returns the main article of a page, and renders the whole page only when the article is under 100 bytes (`crates/plugin-web/src/response.rs` lines 15 and 162 at `db4cf1f4`; the code is now in `runvil-plugin-web`).
   For `https://github.com/SomeoneToIgnore` the article is 235 characters about one pinned repository, and the name and the place are only in the whole page.
   The prompt offers `web_fetch`, a tool in Lua that calls `web/fetch` (`prompts/agent.md` lines 14 to 35).
   It calls `web/fetch` again with `raw` when the first answer is an article that is not cut and has at most 2000 characters, its envelope included.
@@ -220,22 +224,19 @@ Steps 6 to 10 are open.
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------ |
 | Effects in flight at the exit are performed again              | 10 tool calls, the default cap (`crates/harness-internal/runner/src/setup.rs` line 16), plus rounds and timers | A tool that is not idempotent runs twice         | Test, for a round  |
 | A message or a stop that arrived in the same wake as an answer | The replay orders them the other way                                                                           | The resume is refused, and the journal is intact | Reasoned           |
-| Untrusted text that quotes the run's own nonce                 | The records differ after blanking                                                                              | The resume is refused                            | Reasoned           |
-| `math.random` in a prompt                                      | Lua draws its own seed in each process                                                                         | The resume is refused when a record changes      | Seen in a real run |
 | Two calls alike in one round                                   | Paired by issue order                                                                                          | Each gets its own answer                         | Test               |
 | The model catalog                                              | Another model is bound                                                                                         | Later rounds go to that model                    | Reasoned           |
 | The run's files and the shell session                          | They live in memory                                                                                            | A file the run wrote is gone                     | Seen in a real run |
 | The journal is read whole at a resume                          | Memory grows with the run                                                                                      | A slow start for a long run                      | Reasoned           |
 | A mounted directory and `web/fetch` in one run, the default    | Text in a file or a page directs the model to put a file's content into a URL                                  | Any file under the mount can leave the machine   | Reasoned           |
 | A real file or a page that changed since it was read           | The replay gives back the content the journal holds                                                            | The model works from the old content             | Seen in a real run |
-| A resume whose mount differs from the first start's            | The system message that names the directory differs                                                            | The resume is refused, and the journal is intact | Seen in a real run |
+| A resume whose mount differs from the first start's            | The run's arguments differ                                                                                     | The resume is refused, and the journal is intact | Seen in a real run |
 | `RUNVIL_FILES` on Windows                                      | The resolved path does not start with `/`                                                                      | The start is refused with the reason             | Reasoned           |
 | An article of at most 2000 characters                          | A second request, and a whole page of up to 40,000 characters in place of the article                          | A slower round: 60 s for 23,000 characters       | Seen in a real run |
 | A longer article that lacks what the operator asked for        | The model must ask for `raw` itself: 3 of 3 runs did with the system message, and 1 of 3 without it            | A wrong answer, or a reply that ends at the cap  | Seen in a real run |
 | A tool loop that does not converge                             | 24 rounds, the default cap of one `models.loop` call                                                           | The reply ends with a note, and the run goes on  | Seen in a real run |
 | A stop that finds no effect in flight                          | The Harness lowers the stop, and the reply goes on                                                             | The next Ctrl-C exits and leaves the run open    | Reasoned           |
 | A prompt that does not catch the stop                          | The dropped call's error ends the run canceled                                                                 | The run ends, and the next start is a new run    | Reasoned           |
-| A run in which the operator typed `/draw`                      | Each resume logs another number                                                                                | The resume is refused, and the journal is intact | Seen in a real run |
 | More than 1024 `log` lines in one run                          | The Engine refuses the next `log` call, and the prompt drops that note                                         | A draw or an early end shows no note             | Reasoned           |
 | Other header lines from `web/fetch`                            | The Lua tool finds no `extraction: readability` line                                                           | No second fetch, as before the Lua tool          | Reasoned           |
 | A line half typed when other output or the prompt is printed   | The terminal does not echo the first half again                                                                | The two halves are on two rows, live only        | Seen in a real run |
@@ -266,7 +267,7 @@ Steps 6 to 10 are open.
   That one function waits for a stored answer's turn, raises the stop for a dropped answer, and holds a live effect until the replay ends.
   It takes the live effect as a function, so a replayed effect never calls the Host's broker, Pack, or timer.
   A render keeps its own match, because an answer it cannot read is rendered again at its turn (`packs.rs` lines 91 to 104).
-- `Session::harness` builds the `Host` over the wrapped Packs and timer, parses the launch's prompt, and keeps the run's control, which the replay needs for messages and stops.
+- `Session::setup` wraps the timer, and `Session::harness` builds the `Host` over the wrapped Packs, parses the launch's prompt, and keeps the run's control, which the replay needs for messages and stops.
   The session hands out no `Host`, so a Host cannot build a `Harness` over those Packs that the replay does not control.
 - Covered by the tests of step 4.
 
@@ -300,12 +301,14 @@ The journal must then hold the same records as the first run, and the resumed ru
 - `run.sh` fills those from the Workshop checkout beside this repository.
   It asks `runvil-gateway diagnostics` first and stops when no Gateway runs, because `--print-url` with no Gateway becomes one and never returns.
 
-### Step 6, open: the recorded seed
+### Step 6, done: the recorded seed
 
-- Give `RunSetup` a seed that `prepare::begin` uses instead of drawing one.
-- The journal already stores the seed in `runs.seed`.
-- Then remove the blanking in `normalize.rs` and compare payloads as they are.
-- This is a Harness change, so it starts from `runvil-harness` at `master`.
+- On `kb/run-seed`, commit `ae59ad54`, `RunSetup` has a field and a setter `seed`, and `prepare::begin` uses that seed instead of drawing one (`crates/harness-internal/runner/src/setup.rs` and `prepare.rs`).
+  The change is not in `cppalliance/runvil-harness` yet, so `Cargo.toml` takes the Harness from that branch of the fork.
+  It updates `crates/runvil/public-api.txt` and `decisions/harness-and-host.md` too.
+- `Journal::resume` reads the seed from `runs.seed`, and `Session::setup` passes it back (`crates/run-journal/src/session.rs` line 39).
+- `normalize.rs` is removed, and the replay compares payloads as they are.
+- Covered by `a_resumed_run_guards_tool_output_with_the_nonce_it_began_with` (`crates/run-journal/tests/it/resume.rs` line 371) and, in the Harness, by `a_run_given_a_seed_begins_with_that_seed`.
 
 ### Step 7, open: the run's files
 
@@ -331,9 +334,9 @@ The journal must then hold the same records as the first run, and the resumed ru
 ### Step 11, done: real files and web pages
 
 - `RUNVIL_FILES` names one directory.
-  `crates/resumable/src/main.rs` resolves it, mounts it read-only at its resolved path over the in-memory root, and makes it the run's first workspace root (lines 197 to 221).
-- The same file installs the web Pack with the runtime's handle and the Gateway's search (lines 233 to 254).
-  With no Gateway named, the Pack is unavailable, and a prompt that requires it is refused.
+  `crates/resumable/src/main.rs` resolves it, mounts it read-only at its resolved path over the in-memory root, and passes the path as the run's argument `root` (lines 157 to 162 and 200 to 224).
+- The same file loads the library Plugins of `RUNVIL_PLUGINS`, the std and web Plugins among them, and offers them the Gateway's search (lines 236 to 247).
+  With no Gateway named, the web Pack still loads; what its search answers then is not checked.
 - `prompts/agent.md` offers `std/read`, `std/dir`, `std/grep`, and `web_fetch`, its tool in Lua over `web/fetch`, and names the directory in its system message.
   It offers no `web/search`, because the Gateway answers a search only when its `gateway.toml` has `[tools.web_search]`.
 - `run.sh` makes `RUNVIL_FILES` absolute before it changes directory.
@@ -451,6 +454,28 @@ Run on 2026-11-18, for the removal of the screen's tests:
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 10 scenarios and 2 unit tests.
 - No run is checked again: the change removes test code only.
 
+Run on 2026-11-25, for the move to the Harness at `5d9c7bf8` and step 6:
+
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 11 scenarios and 1 unit test.
+- The scenarios passed 20 times in a row.
+- One deliberate breakage failed 5 of the 11 scenarios: a resume that passes no seed.
+- In `../runvil-harness-journal`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features` with `CARGO_BUILD_WARNINGS=deny`, `xtask api --check`, `node --test tools/docs-claims.mjs`, and `cargo test -p harness-runner -p runvil -p build-xtask` pass.
+- A scratch Host over that Harness ran `prompts/agent.md` with stub std and web Packs.
+  With `{"root": ...}` the system message named the directory, and with `{}` it named none.
+  `/draw` logged 401984 in three runs with one seed, and 32742 with another.
+- The `resumable` binary, offline, ran a scratch prompt that logs `args.root`, with `RUNVIL_FILES` naming one directory.
+  A resume with another directory was refused before the run started, with both arguments named, and the next resume with the first directory replayed and went on.
+- No run against a Gateway or the real std and web Plugins is checked: `runvil-workshop/target` is not built on this machine.
+
+Run on 2026-11-30, for the move to the Harness at `79515462`:
+
+- The seed change of step 6 applied without a conflict on `79515462`, and `public-api.txt` differs from that commit's by the same two lines.
+- The same Harness checks as on 2026-11-25 pass.
+- In this repository the same three commands pass, with 11 scenarios and 1 unit test, and the scenarios passed 20 times in a row.
+- `Pack::render` returns a `Result` now, and `crates/run-journal/src/packs.rs` wraps the stored tools in `Ok`.
+- The seed change is commit `ae59ad54` on `kb/run-seed` of the fork, and with `Cargo.toml` on that branch and no `[patch]` the same three commands pass.
+- No run against a Gateway or the real Plugins is checked.
+
 ## Out of scope
 
 - The run's in-memory files and the shell session of the bashkit Pack.
@@ -469,7 +494,13 @@ Run on 2026-11-18, for the removal of the screen's tests:
 ## What the build found
 
 - The facade has no stepping items, so "replay just replays `EffectAnswer`" holds one layer out, at the Host's seams.
-- The Harness has no way to take a seed back, though `RunMeta::seed` says a replay passes it back (`crates/harness-internal/runner/src/recorder.rs` line 139).
+- The Harness at `79515462` still has no way to take a seed back (`crates/harness-internal/runner/src/prepare.rs` line 43), though `RunMeta::seed` says a replay passes it back (`crates/harness-internal/runner/src/recorder.rs` line 179).
+  Step 6 adds one on `kb/run-seed`.
+- `HostBuilder::build` adds the two built-in Packs after every Plugin step, so a registry that a Host fills holds no built-in Pack (`crates/harness-internal/runner/src/host.rs` lines 267 to 269).
+- Each Pack of a library Plugin holds its Plugin, so a `PluginReport` that a Host drops unloads nothing (`crates/harness-internal/plugin-loader/src/lib.rs` lines 19 to 22).
+- `ui()` and `RunSetup::workspace_roots` are removed (commit `e208ac7b`), and the web Pack moved to `runvil-plugin-web` (commit `e5e489a0`).
+- A render that fails is answered `Dropped` (commit `ef6cd8ba`), and that answer holds no `Render`, so the replay renders it again at its turn, as it does an answer it cannot read.
+- The Plugin contract is 0.7 from commit `ebf4a6d3`, and the std, web, and bashkit Plugins and Workshop moved to it on 2026-11-27, so a Plugin built for 0.6 does not load.
 - The Harness records no stop, so a replay can only infer one.
 - With no model selected, the Harness binds the first model the broker lists (`crates/harness-internal/runner/src/environment.rs` lines 37 to 39).
 - `runvil-gateway --print-url` with no Gateway running starts one on the operator's state directory and never returns.

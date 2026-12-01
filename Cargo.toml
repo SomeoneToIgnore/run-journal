@@ -10,17 +10,13 @@ publish = false
 
 [workspace.dependencies]
 run-journal = { path = "crates/run-journal" }
-runvil = { git = "https://github.com/cppalliance/runvil-harness", rev = "5d9c7bf86539401382aa5187c1b1873ceac38fb6" }
-harness-gateway-client = { git = "https://github.com/cppalliance/runvil-harness", rev = "5d9c7bf86539401382aa5187c1b1873ceac38fb6" }
+runvil = { git = "https://github.com/SomeoneToIgnore/runvil-harness", branch = "kb/run-seed" }
+harness-gateway-client = { git = "https://github.com/SomeoneToIgnore/runvil-harness", branch = "kb/run-seed" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 tokio = { version = "1", features = ["sync"] }
 turso = { version = "=0.7.2", default-features = false }
-
-[patch."https://github.com/cppalliance/runvil-harness"]
-runvil = { path = "../runvil-harness-journal/crates/runvil" }
-harness-gateway-client = { path = "../runvil-harness-journal/crates/harness-gateway-client" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

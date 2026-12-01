@@ -78,12 +78,12 @@ impl Pack for JournalPack {
         &'a self,
         cx: RenderContext<'a>,
         offered: Vec<ToolInfo>,
-    ) -> BoxFuture<'a, Vec<ToolInfo>> {
+    ) -> BoxFuture<'a, Result<Vec<ToolInfo>, Error>> {
         Box::pin(async move {
             match self.shared.claim_render(cx.entry, &self.id) {
                 Rendered::Stored { turn, tools } => {
                     self.shared.turn(turn).await;
-                    tools
+                    Ok(tools)
                 }
                 Rendered::Unreadable { turn } => {
                     self.shared.turn(turn).await;
