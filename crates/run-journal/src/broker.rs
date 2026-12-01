@@ -43,7 +43,14 @@ impl InferenceBroker for JournalBroker {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
             let claim = shared.claim_round(round.id.get());
-            let live = || inner.chat(binding, messages, tools, options, round, on_piece);
+            let model = binding.id().clone();
+            let (pin, model) = (&shared, &model);
+            let live = move || async move {
+                pin.bind(model).await;
+                inner
+                    .chat(binding, messages, tools, options, round, on_piece)
+                    .await
+            };
             shared
                 .answer(claim, answer::chat, live, answer::of_chat)
                 .await

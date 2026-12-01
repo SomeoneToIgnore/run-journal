@@ -81,6 +81,10 @@ pub(crate) const TASKS: &str = concat!(
     "```\n",
 );
 
+pub(crate) const MODEL: &str = "stub-model";
+
+pub(crate) const OTHER_MODEL: &str = "other-model";
+
 pub(crate) type Shown = (String, u32, &'static str, Value);
 
 #[derive(Clone, Copy)]
@@ -108,6 +112,7 @@ pub(crate) struct Outcome {
     pub(crate) requests: Vec<Vec<String>>,
     pub(crate) nonces: Vec<String>,
     pub(crate) reads: usize,
+    pub(crate) bound: Vec<String>,
 }
 
 pub(crate) struct Phase {
@@ -121,15 +126,24 @@ pub(crate) struct Phase {
 
 impl Phase {
     pub(crate) async fn journaled(path: &Path, source: &'static str, replies: &[Reply]) -> Phase {
-        Phase::over(path, source, Script::new(replies, true)).await
+        Phase::over(path, source, Script::new(replies, &[MODEL])).await
+    }
+
+    pub(crate) async fn listing(
+        path: &Path,
+        source: &'static str,
+        replies: &[Reply],
+        models: &[&'static str],
+    ) -> Phase {
+        Phase::over(path, source, Script::new(replies, models)).await
     }
 
     pub(crate) async fn unlisted(path: &Path, source: &'static str) -> Phase {
-        Phase::over(path, source, Script::new(&[], false)).await
+        Phase::over(path, source, Script::new(&[], &[])).await
     }
 
     pub(crate) fn uninterrupted(source: &'static str, replies: &[Reply]) -> Phase {
-        let script = Arc::new(Script::new(replies, true));
+        let script = Arc::new(Script::new(replies, &[MODEL]));
         let reads = Arc::new(AtomicUsize::new(0));
         let tee = Arc::new(Tee::new(Arc::new(Null)));
         let packs = desk(&reads);
@@ -291,8 +305,6 @@ pub(crate) fn remove(path: &Path) {
 
 const PROMPT: &str = "desk.md";
 
-const MODEL: &str = "stub-model";
-
 const AWKWARD: f64 = 3.907_800_000_000_000_4;
 
 const GUARD: &str = "untrusted_input_";
@@ -310,24 +322,31 @@ struct Script {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<Vec<String>>>,
     nonces: Mutex<Vec<String>>,
+    bound: Mutex<Vec<String>>,
     started: watch::Sender<usize>,
     released: watch::Sender<bool>,
 }
 
 impl Script {
-    fn new(replies: &[Reply], listed: bool) -> Script {
+    fn new(replies: &[Reply], models: &[&'static str]) -> Script {
         let window = NonZeroU32::new(131_072).unwrap();
-        let model = ModelInfo::new(
-            ModelId::gateway(MODEL).unwrap(),
-            "stub",
-            window,
-            ThinkingMode::Never,
-        );
+        let catalog = (!models.is_empty()).then(|| {
+            let models = models.iter().map(|model| {
+                ModelInfo::new(
+                    ModelId::gateway(*model).unwrap(),
+                    "stub",
+                    window,
+                    ThinkingMode::Never,
+                )
+            });
+            ModelCatalog::new(models).unwrap()
+        });
         Script {
-            catalog: listed.then(|| ModelCatalog::new([model]).unwrap()),
+            catalog,
             replies: Mutex::new(replies.iter().copied().collect::<VecDeque<_>>()),
             requests: Mutex::new(Vec::new()),
             nonces: Mutex::new(Vec::new()),
+            bound: Mutex::new(Vec::new()),
             started: watch::Sender::new(0),
             released: watch::Sender::new(false),
         }
@@ -346,13 +365,17 @@ impl InferenceBroker for Script {
 
     fn chat(
         &self,
-        _binding: ModelBinding,
+        binding: ModelBinding,
         messages: Vec<Message>,
         tools: Vec<ToolSchema>,
         _options: CompletionOptions,
         _round: Round,
         _on_piece: Option<PieceSink>,
     ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        self.bound
+            .lock()
+            .unwrap()
+            .push(binding.id().name().to_owned());
         let shown = messages
             .iter()
             .map(|message| format!("{message:?}"))
@@ -574,6 +597,7 @@ fn outcome(tee: &Tee, script: &Script, reads: &AtomicUsize) -> Outcome {
         requests: script.requests.lock().unwrap().clone(),
         nonces: script.nonces.lock().unwrap().clone(),
         reads: reads.load(Ordering::SeqCst),
+        bound: script.bound.lock().unwrap().clone(),
     }
 }
 

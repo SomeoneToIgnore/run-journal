@@ -1,8 +1,8 @@
 use runvil::ErrorCode;
 
 use crate::support::{
-    BARE, DESK, ONCE, Phase, Reply, Step, TASKS, journal, journal_path, remove, unfinished,
-    uninterrupted,
+    BARE, DESK, MODEL, ONCE, OTHER_MODEL, Phase, Reply, Step, TASKS, journal, journal_path, remove,
+    unfinished, uninterrupted,
 };
 
 #[tokio::test]
@@ -395,5 +395,42 @@ async fn a_resumed_run_guards_tool_output_with_the_nonce_it_began_with() {
     let after = phase.cut().await;
 
     assert_eq!(after.nonces, before.nonces);
+    remove(&path);
+}
+
+#[tokio::test]
+async fn a_resumed_run_keeps_the_model_it_began_with_or_stays_open() {
+    let path = journal_path("model");
+    let phase = Phase::journaled(&path, BARE, &[Reply::Text("Hello.")]).await;
+    phase
+        .play(&[Step::Wait(1), Step::Send("Hi."), Step::Wait(2)])
+        .await;
+    let before = phase.cut().await;
+    assert_eq!(before.bound, [MODEL]);
+
+    let phase = Phase::listing(&path, BARE, &[Reply::Text("Again.")], &[OTHER_MODEL, MODEL]).await;
+    phase.replayed().await;
+    phase.play(&[Step::Send("Once more."), Step::Wait(3)]).await;
+    let after = phase.cut().await;
+    assert_eq!(after.bound, [MODEL]);
+
+    let recorded = journal(&path).await;
+    let phase = Phase::listing(&path, BARE, &[], &[OTHER_MODEL]).await;
+    let (report, _) = phase.ended().await;
+    let error = report.unwrap_err();
+    assert_eq!(
+        (error.code, error.message),
+        (
+            ErrorCode::RecorderFailed,
+            format!(
+                "the run could not be recorded: the run recorder failed: the run ended after \
+                 replaying 0 of the journal's {} records, so the journal keeps the run open; \
+                 it ended with the error: the selected model `{MODEL}` is absent from the \
+                 fetched catalog",
+                recorded.len()
+            )
+        )
+    );
+    assert_eq!(journal(&path).await, recorded);
     remove(&path);
 }

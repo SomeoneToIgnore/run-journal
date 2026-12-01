@@ -24,8 +24,8 @@ todos:
     content: "Step 7: keep a run's files across exits"
     status: cancelled
   - id: step8-catalog
-    content: "Step 8: replay the model catalog the run started with"
-    status: pending
+    content: "Step 8: bind a resumed run to the model it began with"
+    status: completed
   - id: step9-workshop
     content: "Step 9: resume Workshop conversations from the journal"
     status: pending
@@ -55,8 +55,8 @@ This plan keeps a journal of the run in a file and resumes the run from it in a 
 Nothing is restored: the run starts again from its first line, and every answer it had comes back from the journal instead of from a model or a tool.
 The Engine is deterministic for the same inputs, so the run reaches the state it had.
 
-Steps 1 to 6 and 11 to 13 are built and pass their checks.
-Steps 8, 9, and 14 are open, and steps 7 and 10 are dropped.
+Steps 1 to 6, 8, and 11 to 13 are built and pass their checks.
+Steps 9 and 14 are open, and steps 7 and 10 are dropped.
 
 ## Notes
 
@@ -124,7 +124,7 @@ Steps 8, 9, and 14 are open, and steps 7 and 10 are dropped.
 
 ## What the journal stores
 
-- `runs`: one row per run, with the prompt's name, the arguments, the selected model, the seed, the start time, and how the run ended (`crates/run-journal/src/db.rs` lines 160 to 170).
+- `runs`: one row per run, with the prompt's name, the arguments, the selected model or the one the run's first live round was bound to, the seed, the start time, and how the run ended (`crates/run-journal/src/db.rs` lines 160 to 170).
 - `records`: every record in append order, with its task, its position in the task, its kind, and its payload (lines 172 to 182).
 - `records.answer`: the full answer of a model round or a tool call, beside its answer record (line 180).
 - A run with no end time is unfinished, and only an unfinished run resumes.
@@ -182,9 +182,11 @@ Steps 8, 9, and 14 are open, and steps 7 and 10 are dropped.
 - **One `Host` for each run.**
   The Packs sit on `Host`, so each run that a journal serves gets its own.
   The timer is part of `RunSetup`, which is one for each run too.
-- **The model catalog is read live.**
-  A resumed run binds whatever the broker lists now.
-  Step 8 changes this.
+- **A resumed run selects the model it began with.**
+  The Harness binds the selected model, or the first the broker lists when there is no selection (`crates/harness-internal/runner/src/environment.rs` lines 29 to 38).
+  With no selection, the run's first live round writes its binding's id into `runs.model`, and a resume passes that id as `RunSetup::selected_model` (`crates/run-journal/src/session.rs` lines 217 to 231, `crates/run-journal/src/broker.rs` lines 46 to 53).
+  The catalog itself is still read live, so the model's window and thinking mode are the broker's of now, and a broker that no longer lists the model refuses the resume at its first step, which leaves the run open.
+  No record names the bound model, and `ModelInfo` has no serde form, so the journal keeps the id and nothing of the catalog.
 - **The command-line Host forwards a line only while the run waits.**
   A line typed during the replay would arrive as a message the journal does not hold.
   When its input ends and the run waits, it exits and leaves the run open.
@@ -241,7 +243,10 @@ Steps 8, 9, and 14 are open, and steps 7 and 10 are dropped.
 | A tool call in flight at the exit that had asked for files     | Its recorded operations are asked again, then the call runs again and asks for its own                         | An append to an in-memory file lands twice       | Reasoned           |
 | A message or a stop that arrived in the same wake as an answer | The replay orders them the other way                                                                           | The resume is refused, and the journal is intact | Reasoned           |
 | Two calls alike in one round                                   | Paired by issue order                                                                                          | Each gets its own answer                         | Test               |
-| The model catalog                                              | Another model is bound                                                                                         | Later rounds go to that model                    | Reasoned           |
+| The model a run began with, no longer listed                   | The Harness refuses the selection at the run's first step                                                      | The resume is refused, and the journal is intact | Test               |
+| A run that exited before its first live model round            | No model is written, so the resume binds the first model the broker lists then                                 | That run's first round may go to another model   | Reasoned           |
+| A model served by another server than the Gateway              | A selection names a Gateway model only, so no model is written                                                 | A resume binds the first model the broker lists  | Reasoned           |
+| The write of the model fails while the records' writes succeed | One connection serves both, so a failure of one write and not of the next is the worst case                    | A resume binds the first model the broker lists  | Reasoned           |
 | The shell session of the bashkit Pack                          | The replay gives back the shell's answers and runs no command                                                  | The shell's state is gone                        | Reasoned           |
 | The journal is read whole at a resume                          | Memory grows with the run                                                                                      | A slow start for a long run                      | Reasoned           |
 | A mounted directory and `web/fetch` in one run, the default    | Text in a file or a page directs the model to put a file's content into a URL                                  | Any file under the mount can leave the machine   | Reasoned           |
@@ -334,11 +339,14 @@ The journal must then hold the same records as the first run, and the resumed ru
 - A run directory that outlived the process would take each replayed write a second time: an append would land twice, and a replace would find its anchor gone.
 - The shell session of the bashkit Pack stays out of scope.
 
-### Step 8, open: the model catalog
+### Step 8, done: the model a run began with
 
-- Store the model the run was bound to, and hand it back from `InferenceBroker::models` on a resume.
-- `ModelInfo` has no serde form, so the journal needs its own.
+- The plan was to store the catalog and hand it back from `InferenceBroker::models` on a resume.
+  That needs a serde form of `ModelInfo`, and it binds a model that the broker may no longer serve, which the first live round would find out.
+- `JournalBroker::chat` hands each live round's binding to `Shared::bind`, which writes its id into `runs.model` once, when the run has no selection and the id is a Gateway model's (`crates/run-journal/src/db.rs` lines 112 to 115).
+- A resume reads `runs.model` as `Launch::model`, which `Session::setup` already passes as `selected_model`.
 - No record names the bound model: a `Chat` effect holds the role's alias, and an `assistant_reply` event holds the name the server gave its reply.
+- Covered by `a_resumed_run_keeps_the_model_it_began_with_or_stays_open` (`crates/run-journal/tests/it/resume.rs` line 402): a resume whose broker lists another model first sends its live round to the first one's model, and a resume whose broker lists only the other model is refused and leaves the journal as it was.
 
 ### Step 9, open: Workshop
 
@@ -522,6 +530,12 @@ Run on 2026-12-01, for step 13:
 - After the read file changed, the resume was refused at the answer of its stat, for a longer text and for a text of the same length.
 - A scratch prompt that writes `/draft.md` with `std/write` read it back live after a resume, so the replay rebuilt the file.
 - No run against a Gateway or the web Plugin is checked.
+
+Run on 2026-12-01, for step 8:
+
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 12 scenarios and 2 unit tests, and the scenarios passed 20 times in a row.
+- Before the change, the new scenario failed: the resumed run's live round went to `other-model`, the broker's first.
+- No run against a Gateway is checked, so a real catalog that lists more than one model is not.
 
 ## Out of scope
 

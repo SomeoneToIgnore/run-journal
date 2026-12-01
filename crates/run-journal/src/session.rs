@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::future::pending;
+use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use runvil::harness::{InferenceBroker, Record, RecordKind, RunId, Timer};
+use runvil::model::ModelId;
 use runvil::plugin::PackRegistry;
 use runvil::{
     Error, Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup, Timestamp, ToolInfo,
@@ -116,6 +118,7 @@ impl Session {
             total,
             diverged: false,
         });
+        let bound = launch.model.is_some();
         Session {
             shared: Arc::new(Shared {
                 db,
@@ -125,6 +128,7 @@ impl Session {
                 state: Mutex::new(State {
                     run,
                     started_at,
+                    bound,
                     next_seq: u64::try_from(total).unwrap_or(u64::MAX),
                     old,
                     answers,
@@ -208,6 +212,22 @@ impl Shared {
         let mut state = self.state();
         state.run = Some(run.get());
         state.deliver();
+    }
+
+    pub(crate) async fn bind(&self, model: &ModelId) {
+        if model.server() != ModelId::GATEWAY {
+            return;
+        }
+        let run = {
+            let mut state = self.state();
+            if mem::replace(&mut state.bound, true) {
+                return;
+            }
+            state.run
+        };
+        if let Some(run) = run {
+            let _ = self.db.lock().await.bind(run, model.name()).await;
+        }
     }
 
     pub(crate) fn ending(&self, result: &Result<String, Error>) -> Result<(), String> {
@@ -438,6 +458,7 @@ impl Progress {
 struct State {
     run: Option<i64>,
     started_at: Option<Timestamp>,
+    bound: bool,
     old: Vec<Stored>,
     answers: HashMap<Key, usize>,
     files: HashMap<Key, Vec<usize>>,

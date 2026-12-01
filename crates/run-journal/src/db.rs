@@ -109,6 +109,11 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) async fn bind(&mut self, run: i64, model: &str) -> Result<(), JournalError> {
+        self.conn.execute(UPDATE_RUN_MODEL, (run, model)).await?;
+        Ok(())
+    }
+
     pub(crate) async fn latest(&mut self) -> Result<Option<RunRow>, JournalError> {
         let mut rows = self.conn.query(SELECT_LATEST_RUN, ()).await?;
         match rows.next().await? {
@@ -201,6 +206,9 @@ const INSERT_RECORD: &str = "INSERT INTO records \
 const UPDATE_RUN_ENDED: &str = "UPDATE runs SET \
     ended_at = ?2, status = ?3, result = ?4 \
     WHERE run_id = ?1 AND ended_at IS NULL";
+
+const UPDATE_RUN_MODEL: &str = "UPDATE runs SET model = ?2 \
+    WHERE run_id = ?1 AND model IS NULL";
 
 const SELECT_LATEST_RUN: &str = "SELECT \
     run_id, prompt, args, model, started_at, ended_at, seed \
