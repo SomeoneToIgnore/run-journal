@@ -28,7 +28,7 @@ todos:
     status: completed
   - id: step9-workshop
     content: "Step 9: resume Workshop conversations from the journal"
-    status: pending
+    status: completed
   - id: step10-home
     content: "Step 10: choose the crate's repository and name"
     status: cancelled
@@ -349,7 +349,7 @@ The journal must then hold the same records as the first run, and the resumed ru
 - No record names the bound model: a `Chat` effect holds the role's alias, and an `assistant_reply` event holds the name the server gave its reply.
 - Covered by `a_resumed_run_keeps_the_model_it_began_with_or_stays_open` (`crates/run-journal/tests/it/resume.rs` line 402): a resume whose broker lists another model first sends its live round to the first one's model, and a resume whose broker lists only the other model is refused and leaves the journal as it was.
 
-### Step 9, open: Workshop
+### Step 9, done: Workshop
 
 The request: an unfinished Workshop conversation outlives a relaunch of Workshop, and the operator goes on with it where it stopped.
 The closest behavior Workshop has is the reattach after a socket drops: `{"type":"attach","session":"..."}` replays the conversation's frame log from the top.
@@ -385,17 +385,20 @@ The design:
   `Session::setup` gives the recorder, the broker, and the timer, the conversation's tee goes over that recorder, and the filesystem, the user, and the streaming callback are Workshop's own, as in `resumable` (`crates/resumable/src/main.rs` lines 58 to 70).
   A replayed record passes through the tee, so the conversation's frame log is built again, and a UI that attaches sees the transcript as it does after a reattach.
 - **The server lists the unfinished conversations and resumes one on request.**
-  At startup it reads the unfinished run of each journal, and the frame with the agent list carries each such conversation with its agent and its start.
+  The frame with the agent list carries each unfinished conversation that holds a first message, newest first, with its agent and that message as its title, those that run in this process included.
+  The server reads a journal for the list again only when one of its files changed.
   A new frame, `{"type":"resume","session":"..."}`, opens that conversation from its journal and runs it, and a resume of a conversation that already runs attaches to it.
   A resume with no usable Gateway is refused, as a launch is.
-- **The UI lists them in the agent menu.**
-  The launcher's list gains the unfinished conversations, newest first and named by their first message, and choosing one sends `resume` in place of `launch`; the newest one also resumes by itself through "continue last", and nothing reopens without the operator.
-  The composer stays disabled until `Session::replayed` resolves, because a line typed during the replay would be a message that the journal does not hold.
+- **The agent pane offers them through two commands.**
+  A new panel still starts a new chat.
+  Resume Conversation... opens a panel that shows the agent menu with the unfinished conversations, and choosing one sends `resume` in place of `launch`.
+  Continue Last Conversation opens a panel that resumes the newest one, and nothing reopens without the operator.
+  The server takes no message until `Session::replayed` resolves, because a line typed during the replay would be a message that the journal does not hold.
 - **The journal takes the place of the run log for agent runs.**
   Nothing reads the run log, and a tee of both would write each replayed record into it a second time, under a new run.
 - **Closing a conversation leaves its run open.**
   The close stops the run in the process and ends no run in the journal, so the conversation stays in the list and resumes later.
-- **A journal stays 30 days after its last record, and the server deletes older ones at startup.**
+- **A journal stays 30 days after its last record, and the server deletes older ones when it reads the list.**
 
 The order:
 
