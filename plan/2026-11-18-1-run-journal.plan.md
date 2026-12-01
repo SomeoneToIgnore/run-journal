@@ -363,11 +363,13 @@ What Workshop does today:
 - A launch with no usable Gateway is refused before the agent is read (`agents.rs` lines 436 to 439).
 - Workshop takes the Harness from `cppalliance/runvil-harness` at `a4c98668` (`Cargo.toml` lines 28 to 30).
 
-What blocks it:
+What comes before the code:
 
-- One build cannot hold the Harness of the fork and that of `cppalliance/runvil-harness`: they are two sources, so their `runvil` crates are two crates whose types do not meet.
-  Step 14 comes first, and then Workshop and this crate pin one commit.
-- Workshop needs this crate as a dependency, so the open question of where it lives is decided before.
+- One build holds one source of the Harness, because two sources make two `runvil` crates whose types do not meet.
+  So Workshop takes `runvil`, `harness-gateway-client`, and `plugin-mcp` from `kb/run-seed` of the fork, as this crate does, and this crate from `SomeoneToIgnore/run-journal` as a git dependency.
+- From `a4c98668`, the branch is two commits on: `4425603e`, which recombines modules and leaves the facade's listing as it was, and the seed's `c6afe21e`, which adds the two lines of `RunSetup::seed`.
+  `harness-gateway-client` and `plugin-mcp` change in `4425603e`, and Workshop is not built against the branch yet.
+- Step 14 and the crate's home do not block this: when the seed merges, Workshop and this crate move back to `cppalliance/runvil-harness` together.
 
 The design:
 
@@ -389,9 +391,9 @@ The design:
   The launcher's list gains the unfinished conversations, and choosing one sends `resume` in place of `launch`.
   The composer stays disabled until `Session::replayed` resolves, because a line typed during the replay would be a message that the journal does not hold.
 
-The order, once the blockers are gone:
+The order:
 
-1. Workshop on the Harness commit of this crate, with this crate as its dependency.
+1. Workshop on `kb/run-seed` of the fork, with this crate as its git dependency.
 2. The journal of each conversation and the `Host` of each conversation, with no change to the wire; a server test launches a conversation, drops the server, and resumes it.
 3. The `resume` frame and the list, with tests of the wire.
 4. The UI.
