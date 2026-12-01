@@ -57,7 +57,9 @@ while true do
     pcall(log, 'drawn: ' .. math.random(1, 1000000))
   else
     messages:user(text)
-    local ok, failure = pcall(models.loop, models.get('default'))
+    local ok, failure = pcall(function()
+      return models.loop(models.get('default'))
+    end)
     if not ok then
       pcall(log, 'the reply ended early: ' .. tostring(failure.code))
     end

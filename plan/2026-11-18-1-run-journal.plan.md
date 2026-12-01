@@ -260,6 +260,7 @@ Steps 9 and 14 are open, and steps 7 and 10 are dropped.
 | A tool loop that does not converge                             | 24 rounds, the default cap of one `models.loop` call                                                           | The reply ends with a note, and the run goes on  | Seen in a real run |
 | A stop that finds no effect in flight                          | The Harness lowers the stop, and the reply goes on                                                             | The next Ctrl-C exits and leaves the run open    | Reasoned           |
 | A prompt that does not catch the stop                          | The dropped call's error ends the run canceled                                                                 | The run ends, and the next start is a new run    | Reasoned           |
+| A run with no model bound, offline or over a broker that lists none | `models.get` raises, inside the `pcall` of `prompts/agent.md`                                          | Each reply ends early with `lua_runtime`         | Seen in a real run |
 | More than 1024 `log` lines in one run                          | The Engine refuses the next `log` call, and the prompt drops that note                                         | A draw or an early end shows no note             | Reasoned           |
 | Other header lines from `web/fetch`                            | The Lua tool finds no `extraction: readability` line                                                           | No second fetch, as before the Lua tool          | Reasoned           |
 | A line half typed when other output or the prompt is printed   | The terminal does not echo the first half again                                                                | The two halves are on two rows, live only        | Seen in a real run |
@@ -603,6 +604,14 @@ Run on 2026-12-01, for the move to the Harness at `4425603e`:
 - In this repository the same three commands pass, with 12 scenarios and 2 unit tests, and the scenarios passed 20 times in a row.
 - The step 8 scenario's expected refusal now names the model as `gateway/stub-model`, as the Harness prints a `ModelId`.
 - The `resumable` binary, offline, with the std Plugin at `f1541bf`, replayed `std/read`, `std/dir`, and `std/write` and answered live, and refused the resume after the read file changed.
+
+Run on 2026-12-01, for `prompts/agent.md` over both real Plugins:
+
+- The `resumable` binary ran `prompts/agent.md` offline, with a mounted directory and the std Plugin at `f1541bf` and the web Plugin at `1d5aefc`, both built for contract 0.7.
+- Before the change, the first message ended the run as failed: `models.get('default')` raised "the caller supplied no model for the default role" outside the `pcall`, so the next start began a new run.
+- The prompt now calls `models.get` inside the `pcall`, so each message logs `note> the reply ended early: lua_runtime` and the run goes on.
+- Two resumes replayed both messages and both draws, `drawn: 267580` and `drawn: 332153`, and a draw after a resume gave a new number.
+- Not checked: a real model round, a `web/fetch` call, and Ctrl-C at a terminal; whether a stopped round still logs `canceled` through the new function is reasoned only.
 
 ## Out of scope
 
