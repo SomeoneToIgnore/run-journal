@@ -161,6 +161,22 @@ impl Db {
         }
         Ok(records)
     }
+
+    pub(crate) async fn first_event(
+        &mut self,
+        run: i64,
+        task_id: &str,
+        kind: &str,
+    ) -> Result<Option<Value>, JournalError> {
+        let mut rows = self
+            .conn
+            .query(SELECT_FIRST_EVENT, (run, task_id, kind))
+            .await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(serde_json::from_str::<Value>(&row.get::<String>(0)?)?)),
+            None => Ok(None),
+        }
+    }
 }
 
 impl fmt::Debug for Db {
@@ -221,6 +237,11 @@ const SELECT_RUN: &str = "SELECT \
 const SELECT_RECORDS: &str = "SELECT \
     task_id, task_seq, kind, effect_id, payload, answer \
     FROM records WHERE run_id = ?1 ORDER BY seq";
+
+const SELECT_FIRST_EVENT: &str = "SELECT payload FROM records \
+    WHERE run_id = ?1 AND task_id = ?2 AND kind = 'event' \
+    AND json_extract(payload, '$.kind') = ?3 \
+    ORDER BY seq LIMIT 1";
 
 fn run_row(row: &turso::Row) -> Result<RunRow, JournalError> {
     Ok(RunRow {

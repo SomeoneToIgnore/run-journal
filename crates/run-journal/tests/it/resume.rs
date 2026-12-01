@@ -1,4 +1,8 @@
+use run_journal::Journal;
 use runvil::ErrorCode;
+use runvil::harness::RunId;
+use runvil::ids::{ChainId, TaskId};
+use serde_json::json;
 
 use crate::support::{
     BARE, DESK, MODEL, ONCE, OTHER_MODEL, Phase, Reply, Step, TASKS, journal, journal_path, remove,
@@ -432,5 +436,40 @@ async fn a_resumed_run_keeps_the_model_it_began_with_or_stays_open() {
         )
     );
     assert_eq!(journal(&path).await, recorded);
+    remove(&path);
+}
+
+#[tokio::test]
+async fn the_first_event_of_a_kind_on_a_task_reads_back_without_the_rest_of_the_run() {
+    let path = journal_path("first_event");
+    let phase = Phase::journaled(&path, DESK, &[Reply::Read, Reply::Text("Friday.")]).await;
+    phase
+        .play(&[
+            Step::Wait(1),
+            Step::Send("What do the notes say?"),
+            Step::Wait(2),
+            Step::Send("Thanks."),
+        ])
+        .await;
+    phase.cut().await;
+
+    let journal = Journal::open(&path).await.unwrap();
+    let run = RunId::from_raw(1);
+    let main = TaskId::from(ChainId::root()).to_string();
+    let first = journal
+        .first_event(run, &main, "inbox_message")
+        .await
+        .unwrap();
+    assert_eq!(
+        first.as_ref().map(|event| &event["text"]),
+        Some(&json!("What do the notes say?"))
+    );
+    assert_eq!(
+        journal
+            .first_event(run, &main, "no_such_kind")
+            .await
+            .unwrap(),
+        None
+    );
     remove(&path);
 }

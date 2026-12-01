@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use runvil::harness::{Record, RunId};
+use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::db::Db;
@@ -43,6 +44,19 @@ impl Journal {
             .into_iter()
             .map(|stored| stored.record)
             .collect::<Vec<_>>())
+    }
+
+    pub async fn first_event(
+        &self,
+        run: RunId,
+        task_id: &str,
+        kind: &str,
+    ) -> Result<Option<Value>, JournalError> {
+        self.db
+            .lock()
+            .await
+            .first_event(run.get(), task_id, kind)
+            .await
     }
 
     #[must_use]
