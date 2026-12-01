@@ -402,7 +402,7 @@ The design:
   Nothing reads the run log, and a tee of both would write each replayed record into it a second time, under a new run.
 - **Closing a conversation leaves its run open.**
   The close stops the run in the process and ends no run in the journal, so the conversation stays in the list and resumes later.
-  Closing a tab sends `{"type":"close"}`, so its run stops instead of going on until Workshop exits.
+  Closing a tab sends `{"type":"close"}`, which releases that socket's hold on the conversation, and the run stops once no socket holds it, so a tab closed in one client never stops the conversation another client still shows.
 - **A journal stays 30 days after its last record, and the server deletes older ones when it reads the list.**
 
 The order:
