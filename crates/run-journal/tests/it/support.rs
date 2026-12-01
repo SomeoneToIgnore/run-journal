@@ -237,7 +237,9 @@ impl Phase {
         };
         let script = Arc::new(script);
         let reads = Arc::new(AtomicUsize::new(0));
-        let setup = session.setup(script.clone(), Arc::new(Clock { now }));
+        let setup = session
+            .setup(script.clone(), Arc::new(Clock { now }))
+            .unwrap();
         let tee = Arc::new(Tee::new(Arc::clone(&setup.recorder)));
         let setup = RunSetup {
             recorder: tee.clone(),

@@ -33,18 +33,28 @@ impl Session {
         &self.shared.launch
     }
 
-    #[must_use]
-    pub fn setup(&self, broker: Arc<dyn InferenceBroker>, timer: Arc<dyn Timer>) -> RunSetup {
-        RunSetup {
+    pub fn setup(
+        &self,
+        broker: Arc<dyn InferenceBroker>,
+        timer: Arc<dyn Timer>,
+    ) -> Result<RunSetup, Error> {
+        let selected_model = self
+            .shared
+            .launch
+            .model
+            .as_deref()
+            .map(ModelId::gateway)
+            .transpose()?;
+        Ok(RunSetup {
             args: self.shared.launch.args.clone(),
-            selected_model: self.shared.launch.model.clone(),
+            selected_model,
             seed: self.shared.seed,
             ..RunSetup::new(
                 Arc::new(JournalRecorder::new(Arc::clone(&self.shared))),
                 Arc::new(JournalBroker::new(Arc::clone(&self.shared), broker)),
                 Arc::new(JournalTimer::new(Arc::clone(&self.shared), timer)),
             )
-        }
+        })
     }
 
     pub fn harness(

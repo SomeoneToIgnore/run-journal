@@ -425,8 +425,8 @@ async fn a_resumed_run_keeps_the_model_it_began_with_or_stays_open() {
             format!(
                 "the run could not be recorded: the run recorder failed: the run ended after \
                  replaying 0 of the journal's {} records, so the journal keeps the run open; \
-                 it ended with the error: the selected model `{MODEL}` is absent from the \
-                 fetched catalog",
+                 it ended with the error: the selected model `gateway/{MODEL}` is absent \
+                 from the fetched catalog",
                 recorded.len()
             )
         )

@@ -63,10 +63,10 @@ Steps 9 and 14 are open, and steps 7 and 10 are dropped.
 - Repository: `/Users/someonetoignore/work/cppalliance/run-journal`, a Rust workspace of two crates.
   Every path in this plan is relative to its root, unless the text names another repository.
 - Crates: `crates/run-journal` is the library, and `crates/resumable` is the command-line Host.
-- The Harness: `runvil` and `harness-gateway-client` come from the branch `kb/run-seed` of the fork `SomeoneToIgnore/runvil-harness` (`Cargo.toml` lines 13 to 14), which `Cargo.lock` pins at `ae59ad54`.
-  That branch is `cppalliance/runvil-harness` at `79515462` with the one commit of step 6, and it is rebased onto that repository's `master` from time to time.
+- The Harness: `runvil` and `harness-gateway-client` come from the branch `kb/run-seed` of the fork `SomeoneToIgnore/runvil-harness` (`Cargo.toml` lines 13 to 14), which `Cargo.lock` pins at `c6afe21e`.
+  That branch is `cppalliance/runvil-harness` at `4425603e` with the one commit of step 6, and it is rebased onto that repository's `master` from time to time.
   A rebase leaves the commits that older `Cargo.lock` files pin off the branch, so those files resolve only where Cargo has fetched the commit before.
-  Harness paths in this plan are relative to that repository; line numbers in steps 1 to 5, 11, and 12 are at `db4cf1f4`, and the rest are at `79515462`.
+  Harness paths in this plan are relative to that repository, and their line numbers are at `db4cf1f4` unless the text names another commit.
 - Toolchain: Rust 1.99 (`rust-toolchain.toml`), as the Harness pins.
 - Build: `cargo build --workspace`.
 - Tests: `cargo test --workspace`.
@@ -152,7 +152,7 @@ Steps 9 and 14 are open, and steps 7 and 10 are dropped.
   The comparison covers the kind, the task, the position, and the payload.
   It is the one defense against a changed prompt, a changed Pack, or a wrong pairing.
 - **A replayed tool call asks for its recorded file operations again.**
-  The Harness records each file operation of a tool call as a `Vfs` effect with its answer, while the call is in flight (`crates/harness-internal/runner/src/tool_files.rs` lines 1 to 14).
+  The Harness records each file operation of a tool call as a `Vfs` effect with its answer, while the call is in flight (`crates/harness-internal/runner/src/tool_files.rs` lines 1 to 14 at `4425603e`).
   A replayed call returns its stored answer without its Pack, so it asks itself, through `ToolContext::files`, for each operation that names its `ToolCall` effect, when the cursor reaches that operation's effect (`crates/run-journal/src/packs.rs` lines 70 to 83).
   The Harness performs each one again and records it, so the replay compares the operation and its answer, and the files that tools wrote in memory are back after the replay.
   An operation that the journal cannot read back fails the call at its turn, and the replay stops at that record.
@@ -183,7 +183,7 @@ Steps 9 and 14 are open, and steps 7 and 10 are dropped.
   The Packs sit on `Host`, so each run that a journal serves gets its own.
   The timer is part of `RunSetup`, which is one for each run too.
 - **A resumed run selects the model it began with.**
-  The Harness binds the selected model, or the first the broker lists when there is no selection (`crates/harness-internal/runner/src/environment.rs` lines 29 to 38).
+  The Harness binds the selected model, or the first the broker lists when there is no selection (`crates/harness-internal/runner/src/harness.rs` lines 470 to 503 at `4425603e`).
   With no selection, the run's first live round writes its binding's id into `runs.model`, and a resume passes that id as `RunSetup::selected_model` (`crates/run-journal/src/session.rs` lines 217 to 231, `crates/run-journal/src/broker.rs` lines 46 to 53).
   The catalog itself is still read live, so the model's window and thinking mode are the broker's of now, and a broker that no longer lists the model refuses the resume at its first step, which leaves the run open.
   No record names the bound model, and `ModelInfo` has no serde form, so the journal keeps the id and nothing of the catalog.
@@ -210,7 +210,7 @@ Steps 9 and 14 are open, and steps 7 and 10 are dropped.
   The rest of the run's files stay in memory, so a real path outside the directory reads as not found.
   Workshop's demo mounts are built the same way (`runvil-workshop/crates/workshop/server/src/agents/language_guide.rs` lines 62 to 65).
   The command-line Host passes the directory as the run's argument `root`, and `prompts/agent.md` declares that argument and reads it as `args.root` (lines 9 to 13 and 43).
-  The Harness at `79515462` has no `ui()` and no workspace roots.
+  The Harness at `4425603e` has no `ui()` and no workspace roots.
 - **The journal stores the mount's path, not its files.**
   The path is part of the run's arguments, which the journal stores with the run.
   A replayed tool answer comes from the journal, so the replay reads no real file and fetches no page.
@@ -326,7 +326,7 @@ The journal must then hold the same records as the first run, and the resumed ru
 
 ### Step 6, done: the recorded seed
 
-- On `kb/run-seed`, commit `ae59ad54`, `RunSetup` has a field and a setter `seed`, and `prepare::begin` uses that seed instead of drawing one (`crates/harness-internal/runner/src/setup.rs` and `prepare.rs`).
+- On `kb/run-seed`, commit `c6afe21e`, `RunSetup` has a field and a setter `seed`, and `Harness::run` uses that seed instead of drawing one (`crates/harness-internal/runner/src/harness.rs`).
   The change is not in `cppalliance/runvil-harness` yet, so `Cargo.toml` takes the Harness from that branch of the fork.
   It updates `crates/runvil/public-api.txt` and `decisions/harness-and-host.md` too.
 - `Journal::resume` reads the seed from `runs.seed`, and `Session::setup` passes it back (`crates/run-journal/src/session.rs` line 39).
@@ -395,7 +395,7 @@ The journal must then hold the same records as the first run, and the resumed ru
   Every resume of a run that called `std/read`, `std/dir`, or `std/grep` hung, from commit `e6f16dd` to this step.
 - `Session::new` maps each `ToolCall` effect of the journal to the `Vfs` effects that name it as their `call` (`crates/run-journal/src/session.rs` lines 92 to 112).
 - `Shared::claim_call` hands back those effects' turns and operations with the claim (lines 282 to 297), and `JournalPack::call` asks for each one at its turn, before a stored, a dropped, or a live answer alike (`crates/run-journal/src/packs.rs` lines 70 to 83).
-- `crates/run-journal/src/vfs.rs` reads an operation back from the record form that the Harness defines in `crates/runvil-internal/runtime/src/execute/run/vfs_record.rs`.
+- `crates/run-journal/src/vfs.rs` reads an operation back from the record form that the Harness defines in `crates/runvil-internal/runtime/src/execute/run/vfs_record.rs` at `79515462`, which `crates/runvil-internal/runtime/src/execute/run.rs` holds from `4425603e`.
 - Covered by every scenario with a tool call, because the desk's tool asks whether a file exists (`crates/run-journal/tests/it/support.rs` line 425), and by `every_recorded_operation_reads_back_as_the_one_the_tool_asked_for` in `vfs.rs`.
 
 ### Step 14, open: the seed upstream
@@ -537,6 +537,14 @@ Run on 2026-12-01, for step 8:
 - Before the change, the new scenario failed: the resumed run's live round went to `other-model`, the broker's first.
 - No run against a Gateway is checked, so a real catalog that lists more than one model is not.
 
+Run on 2026-12-01, for the move to the Harness at `4425603e`:
+
+- `kb/run-seed` was rebased onto `4425603e`, where `setup.rs` and `prepare.rs` are folded into `harness.rs`, so the seed change moved there; the commit is `c6afe21e`.
+- In that worktree `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features` with `CARGO_BUILD_WARNINGS=deny`, `cargo doc` with warnings denied, `xtask api --check`, `node --test tools/docs-claims.mjs`, and `cargo test -p harness-runner -p runvil -p build-xtask` pass, and `public-api.txt` differs from `4425603e`'s by the two lines of the seed.
+- In this repository the same three commands pass, with 12 scenarios and 2 unit tests, and the scenarios passed 20 times in a row.
+- The step 8 scenario's expected refusal now names the model as `gateway/stub-model`, as the Harness prints a `ModelId`.
+- The `resumable` binary, offline, with the std Plugin at `f1541bf`, replayed `std/read`, `std/dir`, and `std/write` and answered live, and refused the resume after the read file changed.
+
 ## Out of scope
 
 - The shell session of the bashkit Pack.
@@ -555,14 +563,15 @@ Run on 2026-12-01, for step 8:
 ## What the build found
 
 - The facade has no stepping items, so "replay just replays `EffectAnswer`" holds one layer out, at the Host's seams.
-- The Harness at `79515462` still has no way to take a seed back (`crates/harness-internal/runner/src/prepare.rs` line 43), though `RunMeta::seed` says a replay passes it back (`crates/harness-internal/runner/src/recorder.rs` line 179).
+- The Harness at `4425603e` still has no way to take a seed back (`crates/harness-internal/runner/src/harness.rs` line 413 at that commit), though `RunMeta::seed` says a replay passes it back (`crates/harness-internal/runner/src/recorder.rs` line 171 at that commit).
   Step 6 adds one on `kb/run-seed`.
-- `HostBuilder::build` adds the two built-in Packs after every Plugin step, so a registry that a Host fills holds no built-in Pack (`crates/harness-internal/runner/src/host.rs` lines 267 to 269).
-- Each Pack of a library Plugin holds its Plugin, so a `PluginReport` that a Host drops unloads nothing (`crates/harness-internal/plugin-loader/src/lib.rs` lines 19 to 22).
+- `HostBuilder::build` adds the two built-in Packs after every Plugin step, so a registry that a Host fills holds no built-in Pack (`crates/harness-internal/runner/src/host.rs` lines 251 to 253 at `4425603e`).
+- Each Pack of a library Plugin holds its Plugin, so a `PluginReport` that a Host drops unloads nothing (`crates/harness-internal/plugin-loader/src/lib.rs` lines 19 to 22 at `4425603e`).
+- From `4425603e`, `RunSetup::selected_model` is a `ModelId`, so `Session::setup` builds a Gateway id from `Launch::model` and refuses a name that is not one; `insert_plugin_dir` returns its report, with an unreadable directory as one of its failures.
 - `ui()` and `RunSetup::workspace_roots` are removed (commit `e208ac7b`), and the web Pack moved to `runvil-plugin-web` (commit `e5e489a0`).
 - A render that fails is answered `Dropped` (commit `ef6cd8ba`), and that answer holds no `Render`, so the replay renders it again at its turn, as it does an answer it cannot read.
 - The Plugin contract is 0.7 from commit `ebf4a6d3`, and the std, web, and bashkit Plugins and Workshop moved to it on 2026-11-27, so a Plugin built for 0.6 does not load.
-- A `Vfs` effect of a tool call names the call's `ToolCall` effect by its id, as `{"Vfs":{"call":7,"op":{...}}}`, and its answer holds a receipt, not the outcome (`crates/runvil-internal/runtime/src/execute/run/vfs_record.rs` lines 1 to 22).
+- A `Vfs` effect of a tool call names the call's `ToolCall` effect by its id, as `{"Vfs":{"call":7,"op":{...}}}`, and its answer holds a receipt, not the outcome (`crates/runvil-internal/runtime/src/execute/run/vfs_record.rs` lines 1 to 22 at `79515462`).
 - `std/read` stats the file before it reads it, and the receipt of a stat holds the times the file was made and changed, so a write to a file that a run read refuses its resume, even when it restores the text.
 - The std Plugin at `f1541bf` writes: `std/write` made `/draft.md` in memory.
 - The Harness records no stop, so a replay can only infer one.

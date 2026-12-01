@@ -55,7 +55,7 @@ async fn run(journal: &Path, prompt: &Path) -> Result<ExitCode, Failure> {
     let (vfs, root) = files()?;
     let gateway = gateway()?;
     let session = open(journal, name, arguments(root.as_deref())).await?;
-    let setup = session.setup(broker(gateway.clone()), Arc::new(TokioTimer));
+    let setup = session.setup(broker(gateway.clone()), Arc::new(TokioTimer))?;
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
     let screen = Arc::new(Screen::new(
         Arc::clone(&setup.recorder),
@@ -238,7 +238,7 @@ fn packs(gateway: Option<Gateway>) -> Result<PackRegistry, Failure> {
     provide_gateway_resources(&mut resources, move || gateway.clone())?;
     let mut registry = PackRegistry::new();
     if let Ok(directory) = env::var("RUNVIL_PLUGINS") {
-        let report = insert_plugin_dir(&mut registry, Path::new(&directory), &resources)?;
+        let report = insert_plugin_dir(&mut registry, Path::new(&directory), &resources);
         for failure in report.failures() {
             eprintln!("a Plugin was not loaded: {}", failure.message);
         }

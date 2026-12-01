@@ -603,7 +603,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -829,7 +829,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 [[package]]
 name = "harness-gateway-client"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "gateway-client",
  "runvil",
@@ -841,7 +841,7 @@ dependencies = [
 [[package]]
 name = "harness-plugin-loader"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "libloading",
  "runvil-plugin",
@@ -852,7 +852,7 @@ dependencies = [
 [[package]]
 name = "harness-runner"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "futures-util",
  "harness-plugin-loader",
@@ -1580,7 +1580,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1865,7 +1865,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2127,7 +2127,7 @@ dependencies = [
 [[package]]
 name = "runvil"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "harness-plugin-loader",
  "harness-runner",
@@ -2138,7 +2138,7 @@ dependencies = [
 [[package]]
 name = "runvil-engine"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "runvil-lua",
  "runvil-model-client",
@@ -2151,7 +2151,7 @@ dependencies = [
 [[package]]
 name = "runvil-lua"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "mlua",
  "runvil-markdown",
@@ -2165,9 +2165,10 @@ dependencies = [
 [[package]]
 name = "runvil-markdown"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "pulldown-cmark",
+ "serde",
  "serde_json",
  "serde_yaml_ng",
 ]
@@ -2175,7 +2176,7 @@ dependencies = [
 [[package]]
 name = "runvil-model-client"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "runvil-types",
  "serde",
@@ -2185,7 +2186,7 @@ dependencies = [
 [[package]]
 name = "runvil-plugin"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "runvil-types",
  "runvil-vfs",
@@ -2195,12 +2196,12 @@ dependencies = [
 [[package]]
 name = "runvil-plugin-sys"
 version = "0.7.0"
-source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=42c109fdc8bffd15ee6b6d7afcc04383aa27373a#42c109fdc8bffd15ee6b6d7afcc04383aa27373a"
+source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=450afa2d3b0d70c3f2a4a9f89f5938da5ef0fb78#450afa2d3b0d70c3f2a4a9f89f5938da5ef0fb78"
 
 [[package]]
 name = "runvil-prompt"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "pulldown-cmark",
  "runvil-lua",
@@ -2213,7 +2214,7 @@ dependencies = [
 [[package]]
 name = "runvil-runtime"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "mlua",
  "regex",
@@ -2231,7 +2232,7 @@ dependencies = [
 [[package]]
 name = "runvil-types"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 dependencies = [
  "serde",
  "serde_json",
@@ -2241,7 +2242,7 @@ dependencies = [
 [[package]]
 name = "runvil-vfs"
 version = "0.3.0"
-source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#ae59ad54dc686f4c07240468eb23db31d7fadd70"
+source = "git+https://github.com/SomeoneToIgnore/runvil-harness?branch=kb%2Frun-seed#c6afe21e406550742649618d629b497e87ce7913"
 
 [[package]]
 name = "rustc-hash"
@@ -2297,7 +2298,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2354,7 +2355,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2770,7 +2771,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3503,7 +3504,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
