@@ -389,8 +389,13 @@ The design:
   A new frame, `{"type":"resume","session":"..."}`, opens that conversation from its journal and runs it, and a resume of a conversation that already runs attaches to it.
   A resume with no usable Gateway is refused, as a launch is.
 - **The UI lists them in the agent menu.**
-  The launcher's list gains the unfinished conversations, and choosing one sends `resume` in place of `launch`.
+  The launcher's list gains the unfinished conversations, newest first and named by their first message, and choosing one sends `resume` in place of `launch`; the newest one also resumes by itself through "continue last", and nothing reopens without the operator.
   The composer stays disabled until `Session::replayed` resolves, because a line typed during the replay would be a message that the journal does not hold.
+- **The journal takes the place of the run log for agent runs.**
+  Nothing reads the run log, and a tee of both would write each replayed record into it a second time, under a new run.
+- **Closing a conversation leaves its run open.**
+  The close stops the run in the process and ends no run in the journal, so the conversation stays in the list and resumes later.
+- **A journal stays 30 days after its last record, and the server deletes older ones at startup.**
 
 The order:
 
@@ -405,17 +410,19 @@ Costs:
 - A journal file stays for each conversation until its run ends.
 - Every limit of this crate applies, the refusal of a resume after a read file changed among them.
 
-Left to the owner:
+Where the design follows other harnesses:
 
-- Whether the journal takes the place of the run log for agent runs.
-  Nothing reads the run log, and a tee of both would write each replayed record into it a second time, under a new run.
-- Whether the journal of a finished conversation is deleted when its run ends, or kept.
-- The agent menu's list and the `resume` frame are new UI and a new entry point.
-- The other way, replay inside the Harness, which the Harness lists as planned work, would let Workshop keep one `Host`; it is work on the Harness that this design does not need.
+- Claude Code keeps one transcript for each session, `--continue` reopens the newest, `--resume` opens a picker, and a transcript stays 30 days by default (`cleanupPeriodDays`).
+- Codex CLI keeps one rollout file for each session, `codex resume` opens a picker, `--last` reopens the newest, and a session stays until it is deleted.
+- OpenHands keeps the events of each conversation in its own directory, `--resume` lists the recent ones by their first message, and a resume replays the events.
+- So one log for each conversation is both its history and what it resumes from, an exited conversation resumes, and the operator picks it or continues the newest.
+- Temporal's replay runs the workflow's code again and takes each recorded result of outside work, file I/O among it, from the history.
+  The store's operations are the run's own state, so performing them again matches it.
+  A tool's operation on a real file is performed again and compared instead, because the facade gives a Host no seam to answer it; that is where this design departs from Temporal.
 
 ### Step 10, dropped: the crate's home
 
-- It is a decision, not code, so it stays under Open questions.
+- The crate stays in `SomeoneToIgnore/run-journal`, and Workshop takes it as a git dependency, as Codex keeps its session files in a crate of their own.
 - Its name must not start with `runvil-` or `harness-`, which mean the Engine and the Harness.
 - The Harness holds no database, so the crate is a Host's library wherever it lands.
 
@@ -471,13 +478,6 @@ Left to the owner:
 - More than one unfinished run in a journal.
 - Trimming or compacting a journal.
 - Writes to real files, and more than one mounted directory.
-
-## Open questions
-
-- Should store operations be replayed from the journal instead of performed again?
-  They are performed again now, which rebuilds the store, and their answers are compared.
-- Are the limits in the table accepted as they stand?
-- Where does the crate live, and under what name?
 
 ## What the build found
 
