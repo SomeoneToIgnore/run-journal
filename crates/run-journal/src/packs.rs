@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackFactory, PackRegistry, RenderContext, ToolContext};
-use runvil::{BoxFuture, Error, ToolInfo, ToolOutput};
+use runvil::{BoxFuture, Error, ErrorCode, ToolInfo, ToolOutput};
 use serde_json::Value;
 
 use crate::answer;
 use crate::session::{Rendered, Shared};
+use crate::vfs;
 
 pub(crate) fn wrap(shared: &Arc<Shared>, registry: PackRegistry) -> Result<PackRegistry, Error> {
     let mut wrapped = PackRegistry::new();
@@ -66,7 +67,20 @@ impl Pack for JournalPack {
                 args.clone(),
                 serde_json::to_value(cx.origin()).unwrap_or_default(),
             ]));
-            let claim = self.shared.claim_call(&call);
+            let files = cx.files();
+            let (claim, asked) = self.shared.claim_call(&call);
+            for (turn, op) in asked {
+                self.shared.turn(turn).await;
+                let Some(op) = vfs::op(&op) else {
+                    let code = ErrorCode::Internal;
+                    return Err(Error::new(
+                        code,
+                        format!("the journal holds a file operation it cannot ask again: {op}"),
+                        code.prose(),
+                    ));
+                };
+                let _ = files.request(op).await;
+            }
             let live = || self.inner.call(cx, args);
             self.shared
                 .answer(claim, answer::tool, live, answer::of_tool)

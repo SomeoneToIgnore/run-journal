@@ -89,6 +89,27 @@ impl Session {
             .filter(|(_, old)| old.record.kind == RecordKind::Answer)
             .map(|(index, old)| (key(&old.record), index))
             .collect::<HashMap<_, _>>();
+        let calls = old
+            .iter()
+            .filter(|old| {
+                old.record.kind == RecordKind::Effect
+                    && old.record.payload.get("ToolCall").is_some()
+            })
+            .filter_map(|old| Some((old.record.effect_id?, key(&old.record))))
+            .collect::<HashMap<_, _>>();
+        let mut files = HashMap::<Key, Vec<usize>>::new();
+        for (index, old) in old.iter().enumerate() {
+            if old.record.kind == RecordKind::Effect
+                && let Some(call) = old
+                    .record
+                    .payload
+                    .pointer("/Vfs/call")
+                    .and_then(Value::as_u64)
+                && let Some(key) = calls.get(&call)
+            {
+                files.entry(key.clone()).or_default().push(index);
+            }
+        }
         let total = old.len();
         let (progress, _) = watch::channel(Progress {
             cursor: 0,
@@ -107,6 +128,7 @@ impl Session {
                     next_seq: u64::try_from(total).unwrap_or(u64::MAX),
                     old,
                     answers,
+                    files,
                     cursor: 0,
                     rounds: HashMap::new(),
                     calls: Vec::new(),
@@ -257,14 +279,21 @@ impl Shared {
         state.claim(key)
     }
 
-    pub(crate) fn claim_call(&self, call: &Value) -> Claim {
+    pub(crate) fn claim_call(&self, call: &Value) -> (Claim, Vec<(usize, Value)>) {
         let mut state = self.state();
         let key = state
             .calls
             .iter()
             .position(|(pending, _)| pending == call)
             .map(|at| state.calls.remove(at).1);
-        state.claim(key)
+        let files = key
+            .as_ref()
+            .and_then(|key| state.files.get(key))
+            .into_iter()
+            .flatten()
+            .map(|&turn| (turn, state.old[turn].record.payload["Vfs"]["op"].clone()))
+            .collect::<Vec<_>>();
+        (state.claim(key), files)
     }
 
     pub(crate) fn claim_timer(&self, seconds: f64) -> Claim {
@@ -411,6 +440,7 @@ struct State {
     started_at: Option<Timestamp>,
     old: Vec<Stored>,
     answers: HashMap<Key, usize>,
+    files: HashMap<Key, Vec<usize>>,
     cursor: usize,
     next_seq: u64,
     rounds: HashMap<u64, Key>,

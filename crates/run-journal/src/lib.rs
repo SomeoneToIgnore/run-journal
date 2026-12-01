@@ -7,6 +7,7 @@ mod packs;
 mod recorder;
 mod session;
 mod timer;
+mod vfs;
 
 pub use error::JournalError;
 pub use journal::{Journal, Launch};

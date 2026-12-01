@@ -19,6 +19,7 @@ use runvil::model::{
 };
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
+use runvil::vfs::VfsOp;
 use runvil::{
     BoxFuture, Error, ErrorCode, Harness, Host, PromptFinder, RunControl, RunReport, RunSetup,
     Timestamp, ToolId, ToolInfo, ToolOutput,
@@ -414,11 +415,17 @@ impl Pack for Desk {
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
+        cx: ToolContext<'a>,
         _args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
         Box::pin(async move {
+            let _ = cx
+                .files()
+                .request(VfsOp::Exists {
+                    path: "/note.md".to_owned(),
+                })
+                .await;
             Ok(ToolOutput::untrusted(format!(
                 "Ship on Friday, read {read}."
             )))

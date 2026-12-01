@@ -22,7 +22,7 @@ todos:
     status: completed
   - id: step7-files
     content: "Step 7: keep a run's files across exits"
-    status: pending
+    status: cancelled
   - id: step8-catalog
     content: "Step 8: replay the model catalog the run started with"
     status: pending
@@ -31,13 +31,19 @@ todos:
     status: pending
   - id: step10-home
     content: "Step 10: choose the crate's repository and name"
-    status: pending
+    status: cancelled
   - id: step11-tools
     content: "Step 11: real files and web pages for the command-line Host"
     status: completed
   - id: step12-stop
     content: "Step 12: stop a reply from the command line, and keep the run when a reply ends early"
     status: completed
+  - id: step13-tool-files
+    content: "Step 13: ask a replayed tool call's file operations again, at their turns"
+    status: completed
+  - id: step14-seed-upstream
+    content: "Step 14: get `RunSetup::seed` into `cppalliance/runvil-harness`, then take the Harness from there"
+    status: pending
 isProject: false
 ---
 
@@ -49,8 +55,8 @@ This plan keeps a journal of the run in a file and resumes the run from it in a 
 Nothing is restored: the run starts again from its first line, and every answer it had comes back from the journal instead of from a model or a tool.
 The Engine is deterministic for the same inputs, so the run reaches the state it had.
 
-Steps 1 to 6, 11, and 12 are built and pass their checks.
-Steps 7 to 10 are open.
+Steps 1 to 6 and 11 to 13 are built and pass their checks.
+Steps 8, 9, and 14 are open, and steps 7 and 10 are dropped.
 
 ## Notes
 
@@ -108,6 +114,7 @@ Steps 7 to 10 are open.
 | ------------------------- | ------------------------------------ | --------------------------------------------------------------------- |
 | A model round             | `InferenceBroker::chat`              | The stored completion (`crates/run-journal/src/broker.rs`)            |
 | A tool call               | `Pack::call`                         | The stored output or error (`crates/run-journal/src/packs.rs`)        |
+| A tool call's file access | `ToolFiles::request`                 | Asked again at its turn, performed again, and its answer compared     |
 | A render of offered tools | `Pack::render`                       | The tools the journal's answer holds                                  |
 | A timer                   | `Timer::sleep`                       | Returns at its turn, with no wait (`crates/run-journal/src/timer.rs`) |
 | The run's start time      | `Timer::now`                         | The recorded start                                                    |
@@ -144,6 +151,14 @@ Steps 7 to 10 are open.
 - **Every replayed record is compared.**
   The comparison covers the kind, the task, the position, and the payload.
   It is the one defense against a changed prompt, a changed Pack, or a wrong pairing.
+- **A replayed tool call asks for its recorded file operations again.**
+  The Harness records each file operation of a tool call as a `Vfs` effect with its answer, while the call is in flight (`crates/harness-internal/runner/src/tool_files.rs` lines 1 to 14).
+  A replayed call returns its stored answer without its Pack, so it asks itself, through `ToolContext::files`, for each operation that names its `ToolCall` effect, when the cursor reaches that operation's effect (`crates/run-journal/src/packs.rs` lines 70 to 83).
+  The Harness performs each one again and records it, so the replay compares the operation and its answer, and the files that tools wrote in memory are back after the replay.
+  An operation that the journal cannot read back fails the call at its turn, and the replay stops at that record.
+- **A replayed file operation whose answer differs refuses the resume.**
+  The run gets the journal's tool answer either way, so accepting the new answer would only change what the replay rebuilds in memory, and a rebuild that differs from the first run's is what the comparison exists to stop.
+  The cost, by the owner's choice: a file that a run read, or a directory it listed, that changed since, keeps that run from resuming.
 - **A resume runs on the seed the run began with, so records compare exactly.**
   The journal stores the seed the Harness drew, and `Session::setup` passes it back through `RunSetup::seed` (`crates/run-journal/src/session.rs` line 39).
   The guard nonce and the `math.random` draws derive from the seed, so the replay produces them as the first start did.
@@ -223,13 +238,16 @@ Steps 7 to 10 are open.
 | Limit                                                          | Worst case                                                                                                     | What the operator sees                           | Checked            |
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------ |
 | Effects in flight at the exit are performed again              | 10 tool calls, the default cap (`crates/harness-internal/runner/src/setup.rs` line 16), plus rounds and timers | A tool that is not idempotent runs twice         | Test, for a round  |
+| A tool call in flight at the exit that had asked for files     | Its recorded operations are asked again, then the call runs again and asks for its own                         | An append to an in-memory file lands twice       | Reasoned           |
 | A message or a stop that arrived in the same wake as an answer | The replay orders them the other way                                                                           | The resume is refused, and the journal is intact | Reasoned           |
 | Two calls alike in one round                                   | Paired by issue order                                                                                          | Each gets its own answer                         | Test               |
 | The model catalog                                              | Another model is bound                                                                                         | Later rounds go to that model                    | Reasoned           |
-| The run's files and the shell session                          | They live in memory                                                                                            | A file the run wrote is gone                     | Seen in a real run |
+| The shell session of the bashkit Pack                          | The replay gives back the shell's answers and runs no command                                                  | The shell's state is gone                        | Reasoned           |
 | The journal is read whole at a resume                          | Memory grows with the run                                                                                      | A slow start for a long run                      | Reasoned           |
 | A mounted directory and `web/fetch` in one run, the default    | Text in a file or a page directs the model to put a file's content into a URL                                  | Any file under the mount can leave the machine   | Reasoned           |
-| A real file or a page that changed since it was read           | The replay gives back the content the journal holds                                                            | The model works from the old content             | Seen in a real run |
+| A real file that a tool read, changed since                    | The answer of the replayed operation differs, because a stat holds the time the file changed                   | The resume is refused, and the journal is intact | Seen in a real run |
+| A directory that a tool listed, changed since                  | `~/Downloads`, the default of `run.sh`, after any download                                                     | The resume is refused, and the journal is intact | Reasoned           |
+| A page that changed since it was fetched                       | The replay gives back the content the journal holds                                                            | The model works from the old content             | Reasoned           |
 | A resume whose mount differs from the first start's            | The run's arguments differ                                                                                     | The resume is refused, and the journal is intact | Seen in a real run |
 | `RUNVIL_FILES` on Windows                                      | The resolved path does not start with `/`                                                                      | The start is refused with the reason             | Reasoned           |
 | An article of at most 2000 characters                          | A second request, and a whole page of up to 40,000 characters in place of the article                          | A slower round: 60 s for 23,000 characters       | Seen in a real run |
@@ -310,24 +328,26 @@ The journal must then hold the same records as the first run, and the resumed ru
 - `normalize.rs` is removed, and the replay compares payloads as they are.
 - Covered by `a_resumed_run_guards_tool_output_with_the_nonce_it_began_with` (`crates/run-journal/tests/it/resume.rs` line 371) and, in the Harness, by `a_run_given_a_seed_begins_with_that_seed`.
 
-### Step 7, open: the run's files
+### Step 7, dropped: the run's files
 
-- Give each run a directory under the journal's folder through `RunSetup.vfs`.
-- `RealBackend::rooted` exists for read-only mounts; whether it serves as a writable root is not checked.
+- Step 13 asks a replayed tool call's file operations again, and the store's operations were performed again already, so the replay rebuilds the files that a run wrote in memory.
+- A run directory that outlived the process would take each replayed write a second time: an append would land twice, and a replace would find its anchor gone.
+- The shell session of the bashkit Pack stays out of scope.
 
 ### Step 8, open: the model catalog
 
 - Store the model the run was bound to, and hand it back from `InferenceBroker::models` on a resume.
 - `ModelInfo` has no serde form, so the journal needs its own.
+- No record names the bound model: a `Chat` effect holds the role's alias, and an `assistant_reply` event holds the name the server gave its reply.
 
 ### Step 9, open: Workshop
 
-- Workshop at `master` does not build against the Harness at `master`: `Harness::new` takes `Arc<Prompt>`, and `crates/workshop/agents/src/conversation-run.rs` lines 51 and 121 pass a `Prompt`.
-- Workshop shares one `Host` across conversations, so it needs a `Host` per conversation or replay inside the Harness.
+- Workshop shares one `Host` across conversations, so it needs a `Host` per conversation or replay inside the Harness; not checked again at Workshop's `15e879c4`.
 - The UI must keep its session id across a relaunch.
 
-### Step 10, open: the crate's home
+### Step 10, dropped: the crate's home
 
+- It is a decision, not code, so it stays under Open questions.
 - Its name must not start with `runvil-` or `harness-`, which mean the Engine and the Harness.
 - The Harness holds no database, so the crate is a Host's library wherever it lands.
 
@@ -359,6 +379,22 @@ The journal must then hold the same records as the first run, and the resumed ru
   The two tests of `screen.rs` are removed: they sent the screen events that the tests built themselves, and one of them also wrote the terminal's echo into the output it then compared.
   So they checked the screen against its own picture of the Harness and of a terminal, and a run at a pseudo-terminal checks it against both.
   This step does not change the library.
+
+### Step 13, done: a tool call's file operations
+
+- From the Harness at `5d9c7bf8`, each file operation of a tool call is a `Vfs` effect with its answer, recorded while the call is in flight.
+  A replayed call returned its stored answer and asked for nothing, so the replay waited at the first such record for ever.
+  Every resume of a run that called `std/read`, `std/dir`, or `std/grep` hung, from commit `e6f16dd` to this step.
+- `Session::new` maps each `ToolCall` effect of the journal to the `Vfs` effects that name it as their `call` (`crates/run-journal/src/session.rs` lines 92 to 112).
+- `Shared::claim_call` hands back those effects' turns and operations with the claim (lines 282 to 297), and `JournalPack::call` asks for each one at its turn, before a stored, a dropped, or a live answer alike (`crates/run-journal/src/packs.rs` lines 70 to 83).
+- `crates/run-journal/src/vfs.rs` reads an operation back from the record form that the Harness defines in `crates/runvil-internal/runtime/src/execute/run/vfs_record.rs`.
+- Covered by every scenario with a tool call, because the desk's tool asks whether a file exists (`crates/run-journal/tests/it/support.rs` line 425), and by `every_recorded_operation_reads_back_as_the_one_the_tool_asked_for` in `vfs.rs`.
+
+### Step 14, open: the seed upstream
+
+- Open a pull request of `kb/run-seed` to `cppalliance/runvil-harness`.
+- When it merges, take `runvil` and `harness-gateway-client` from that repository at the merge commit, and drop the fork.
+- Until then, `kb/run-seed` is rebased onto `master`, and `cargo update -p runvil -p harness-gateway-client` follows each rebase.
 
 ## Verification
 
@@ -476,9 +512,20 @@ Run on 2026-11-30, for the move to the Harness at `79515462`:
 - The seed change is commit `ae59ad54` on `kb/run-seed` of the fork, and with `Cargo.toml` on that branch and no `[patch]` the same three commands pass.
 - No run against a Gateway or the real Plugins is checked.
 
+Run on 2026-12-01, for step 13:
+
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 11 scenarios and 2 unit tests.
+- With the desk's tool asking for a file, 5 of the 11 scenarios hung until their 20 s timeout before the change, and none after it; the scenarios passed 20 times in a row.
+- One deliberate breakage failed the same 5 scenarios at once: reading an `Exists` record back as a `Stat`.
+- The `resumable` binary, offline, loaded the std Plugin of `runvil-plugin-std` at `f1541bf`, built for contract 0.7, and ran a scratch prompt that calls `std/read` and `std/dir` from Lua.
+  Its resume hung at the first `std/read` before the change, and after it the resume replayed both tools and answered the next line live.
+- After the read file changed, the resume was refused at the answer of its stat, for a longer text and for a text of the same length.
+- A scratch prompt that writes `/draft.md` with `std/write` read it back live after a resume, so the replay rebuilt the file.
+- No run against a Gateway or the web Plugin is checked.
+
 ## Out of scope
 
-- The run's in-memory files and the shell session of the bashkit Pack.
+- The shell session of the bashkit Pack.
 - Steering from the command line: a line typed while the run works waits for the run's next wait.
 - More than one unfinished run in a journal.
 - Trimming or compacting a journal.
@@ -501,6 +548,9 @@ Run on 2026-11-30, for the move to the Harness at `79515462`:
 - `ui()` and `RunSetup::workspace_roots` are removed (commit `e208ac7b`), and the web Pack moved to `runvil-plugin-web` (commit `e5e489a0`).
 - A render that fails is answered `Dropped` (commit `ef6cd8ba`), and that answer holds no `Render`, so the replay renders it again at its turn, as it does an answer it cannot read.
 - The Plugin contract is 0.7 from commit `ebf4a6d3`, and the std, web, and bashkit Plugins and Workshop moved to it on 2026-11-27, so a Plugin built for 0.6 does not load.
+- A `Vfs` effect of a tool call names the call's `ToolCall` effect by its id, as `{"Vfs":{"call":7,"op":{...}}}`, and its answer holds a receipt, not the outcome (`crates/runvil-internal/runtime/src/execute/run/vfs_record.rs` lines 1 to 22).
+- `std/read` stats the file before it reads it, and the receipt of a stat holds the times the file was made and changed, so a write to a file that a run read refuses its resume, even when it restores the text.
+- The std Plugin at `f1541bf` writes: `std/write` made `/draft.md` in memory.
 - The Harness records no stop, so a replay can only infer one.
 - With no model selected, the Harness binds the first model the broker lists (`crates/harness-internal/runner/src/environment.rs` lines 37 to 39).
 - `runvil-gateway --print-url` with no Gateway running starts one on the operator's state directory and never returns.
