@@ -237,34 +237,34 @@ Steps 9 and 14 are open, and steps 7 and 10 are dropped.
 
 ## Limits
 
-| Limit                                                          | Worst case                                                                                                     | What the operator sees                           | Checked            |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------ |
-| Effects in flight at the exit are performed again              | 10 tool calls, the default cap (`crates/harness-internal/runner/src/setup.rs` line 16), plus rounds and timers | A tool that is not idempotent runs twice         | Test, for a round  |
-| A tool call in flight at the exit that had asked for files     | Its recorded operations are asked again, then the call runs again and asks for its own                         | An append to an in-memory file lands twice       | Reasoned           |
-| A message or a stop that arrived in the same wake as an answer | The replay orders them the other way                                                                           | The resume is refused, and the journal is intact | Reasoned           |
-| Two calls alike in one round                                   | Paired by issue order                                                                                          | Each gets its own answer                         | Test               |
-| The model a run began with, no longer listed                   | The Harness refuses the selection at the run's first step                                                      | The resume is refused, and the journal is intact | Test               |
-| A run that exited before its first live model round            | No model is written, so the resume binds the first model the broker lists then                                 | That run's first round may go to another model   | Reasoned           |
-| A model served by another server than the Gateway              | A selection names a Gateway model only, so no model is written                                                 | A resume binds the first model the broker lists  | Reasoned           |
-| The write of the model fails while the records' writes succeed | One connection serves both, so a failure of one write and not of the next is the worst case                    | A resume binds the first model the broker lists  | Reasoned           |
-| The shell session of the bashkit Pack                          | The replay gives back the shell's answers and runs no command                                                  | The shell's state is gone                        | Reasoned           |
-| The journal is read whole at a resume                          | Memory grows with the run                                                                                      | A slow start for a long run                      | Reasoned           |
-| A mounted directory and `web/fetch` in one run, the default    | Text in a file or a page directs the model to put a file's content into a URL                                  | Any file under the mount can leave the machine   | Reasoned           |
-| A real file that a tool read, changed since                    | The answer of the replayed operation differs, because a stat holds the time the file changed                   | The resume is refused, and the journal is intact | Seen in a real run |
-| A directory that a tool listed, changed since                  | `~/Downloads`, the default of `run.sh`, after any download                                                     | The resume is refused, and the journal is intact | Reasoned           |
-| A page that changed since it was fetched                       | The replay gives back the content the journal holds                                                            | The model works from the old content             | Reasoned           |
-| A resume whose mount differs from the first start's            | The run's arguments differ                                                                                     | The resume is refused, and the journal is intact | Seen in a real run |
-| `RUNVIL_FILES` on Windows                                      | The resolved path does not start with `/`                                                                      | The start is refused with the reason             | Reasoned           |
-| An article of at most 2000 characters                          | A second request, and a whole page of up to 40,000 characters in place of the article                          | A slower round: 60 s for 23,000 characters       | Seen in a real run |
-| A longer article that lacks what the operator asked for        | The model must ask for `raw` itself: 3 of 3 runs did with the system message, and 1 of 3 without it            | A wrong answer, or a reply that ends at the cap  | Seen in a real run |
-| A tool loop that does not converge                             | 24 rounds, the default cap of one `models.loop` call                                                           | The reply ends with a note, and the run goes on  | Seen in a real run |
-| A stop that finds no effect in flight                          | The Harness lowers the stop, and the reply goes on                                                             | The next Ctrl-C exits and leaves the run open    | Reasoned           |
-| A prompt that does not catch the stop                          | The dropped call's error ends the run canceled                                                                 | The run ends, and the next start is a new run    | Reasoned           |
-| A run with no model bound, offline or over a broker that lists none | `models.get` raises, inside the `pcall` of `prompts/agent.md`                                          | Each reply ends early with `lua_runtime`         | Seen in a real run |
-| More than 1024 `log` lines in one run                          | The Engine refuses the next `log` call, and the prompt drops that note                                         | A draw or an early end shows no note             | Reasoned           |
-| Other header lines from `web/fetch`                            | The Lua tool finds no `extraction: readability` line                                                           | No second fetch, as before the Lua tool          | Reasoned           |
-| A line half typed when other output or the prompt is printed   | The terminal does not echo the first half again                                                                | The two halves are on two rows, live only        | Seen in a real run |
-| A reply with a line that starts with a role                    | Any line after the first of any reply; the text is printed as the model gave it                                | That line reads as another role's                | Reasoned           |
+| Limit                                                               | Worst case                                                                                                     | What the operator sees                           | Checked            |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------ |
+| Effects in flight at the exit are performed again                   | 10 tool calls, the default cap (`crates/harness-internal/runner/src/setup.rs` line 16), plus rounds and timers | A tool that is not idempotent runs twice         | Test, for a round  |
+| A tool call in flight at the exit that had asked for files          | Its recorded operations are asked again, then the call runs again and asks for its own                         | An append to an in-memory file lands twice       | Reasoned           |
+| A message or a stop that arrived in the same wake as an answer      | The replay orders them the other way                                                                           | The resume is refused, and the journal is intact | Reasoned           |
+| Two calls alike in one round                                        | Paired by issue order                                                                                          | Each gets its own answer                         | Test               |
+| The model a run began with, no longer listed                        | The Harness refuses the selection at the run's first step                                                      | The resume is refused, and the journal is intact | Test               |
+| A run that exited before its first live model round                 | No model is written, so the resume binds the first model the broker lists then                                 | That run's first round may go to another model   | Reasoned           |
+| A model served by another server than the Gateway                   | A selection names a Gateway model only, so no model is written                                                 | A resume binds the first model the broker lists  | Reasoned           |
+| The write of the model fails while the records' writes succeed      | One connection serves both, so a failure of one write and not of the next is the worst case                    | A resume binds the first model the broker lists  | Reasoned           |
+| The shell session of the bashkit Pack                               | The replay gives back the shell's answers and runs no command                                                  | The shell's state is gone                        | Reasoned           |
+| The journal is read whole at a resume                               | Memory grows with the run                                                                                      | A slow start for a long run                      | Reasoned           |
+| A mounted directory and `web/fetch` in one run, the default         | Text in a file or a page directs the model to put a file's content into a URL                                  | Any file under the mount can leave the machine   | Reasoned           |
+| A real file that a tool read, changed since                         | The answer of the replayed operation differs, because a stat holds the time the file changed                   | The resume is refused, and the journal is intact | Seen in a real run |
+| A directory that a tool listed, changed since                       | `~/Downloads`, the default of `run.sh`, after any download                                                     | The resume is refused, and the journal is intact | Reasoned           |
+| A page that changed since it was fetched                            | The replay gives back the content the journal holds                                                            | The model works from the old content             | Reasoned           |
+| A resume whose mount differs from the first start's                 | The run's arguments differ                                                                                     | The resume is refused, and the journal is intact | Seen in a real run |
+| `RUNVIL_FILES` on Windows                                           | The resolved path does not start with `/`                                                                      | The start is refused with the reason             | Reasoned           |
+| An article of at most 2000 characters                               | A second request, and a whole page of up to 40,000 characters in place of the article                          | A slower round: 60 s for 23,000 characters       | Seen in a real run |
+| A longer article that lacks what the operator asked for             | The model must ask for `raw` itself: 3 of 3 runs did with the system message, and 1 of 3 without it            | A wrong answer, or a reply that ends at the cap  | Seen in a real run |
+| A tool loop that does not converge                                  | 24 rounds, the default cap of one `models.loop` call                                                           | The reply ends with a note, and the run goes on  | Seen in a real run |
+| A stop that finds no effect in flight                               | The Harness lowers the stop, and the reply goes on                                                             | The next Ctrl-C exits and leaves the run open    | Reasoned           |
+| A prompt that does not catch the stop                               | The dropped call's error ends the run canceled                                                                 | The run ends, and the next start is a new run    | Reasoned           |
+| A run with no model bound, offline or over a broker that lists none | `models.get` raises, inside the `pcall` of `prompts/agent.md`                                                  | Each reply ends early with `lua_runtime`         | Seen in a real run |
+| More than 1024 `log` lines in one run                               | The Engine refuses the next `log` call, and the prompt drops that note                                         | A draw or an early end shows no note             | Reasoned           |
+| Other header lines from `web/fetch`                                 | The Lua tool finds no `extraction: readability` line                                                           | No second fetch, as before the Lua tool          | Reasoned           |
+| A line half typed when other output or the prompt is printed        | The terminal does not echo the first half again                                                                | The two halves are on two rows, live only        | Seen in a real run |
+| A reply with a line that starts with a role                         | Any line after the first of any reply; the text is printed as the model gave it                                | That line reads as another role's                | Reasoned           |
 
 ## Steps
 
@@ -443,7 +443,7 @@ Left to the owner:
   The first Ctrl-C while the run works stops the round, and any other Ctrl-C leaves the run (lines 117 to 128).
 - `crates/resumable/src/screen.rs` shows each `log` line under `note> ` (lines 77 to 83).
 - `prompts/agent.md` calls `models.loop` under `pcall`, logs the code of a reply that ended early, and logs a draw for the line `/draw` (lines 42 to 53).
-- The screen and the Ctrl-C path have no test in the crate, and the runs under Verification cover them.
+- The screen and the Ctrl-C path have no test in the crate.
   The two tests of `screen.rs` are removed: they sent the screen events that the tests built themselves, and one of them also wrote the terminal's echo into the output it then compared.
   So they checked the screen against its own picture of the Harness and of a terminal, and a run at a pseudo-terminal checks it against both.
   This step does not change the library.
@@ -463,155 +463,6 @@ Left to the owner:
 - Open a pull request of `kb/run-seed` to `cppalliance/runvil-harness`.
 - When it merges, take `runvil` and `harness-gateway-client` from that repository at the merge commit, and drop the fork.
 - Until then, `kb/run-seed` is rebased onto `master`, and `cargo update -p runvil -p harness-gateway-client` follows each rebase.
-
-## Verification
-
-Run on 2026-11-18:
-
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 9 scenarios and 1 unit test.
-- The scenarios passed 60 times in a row.
-- Two deliberate breakages each failed a test: comparing without blanking the nonce, and pairing a tool call with the newest effect instead of the oldest.
-- Against a running Gateway and the model `Ornith-1.5-9B-Q4_K_M`, three processes held one conversation over one journal.
-  The third answered 94 when asked to double the number the first was told.
-- A resume with no new input replayed that conversation in 0.03 s, with no model round.
-- With the std Plugin loaded, a run of three tool calls, one of them an error, replayed in 0.04 s.
-- `run.sh` started a run, resumed it, ran `prompts/files.md`, since removed, from another directory, and refused to start while no Gateway ran.
-- Typing at a terminal is not checked; every run above read its lines from a pipe.
-
-Run on 2026-11-18, for step 11:
-
-- The same three commands pass, with 9 scenarios and 2 unit tests.
-- One deliberate breakage failed the new test: mounting the directory writable.
-- Through `run.sh`, the same model read a real file and named the codename in it.
-- The file was then changed, and the resume printed the old codename, read a link that leaves the directory and got a refusal, and fetched `https://example.com` and named its title.
-- A resume with no new input replayed those three tool calls and took 2.3 s through `run.sh`, with `cargo run` and the two questions to the Gateway included.
-- A resume with another directory, and one with none, each stopped at record 9 with both records named, and the next resume with the first directory passed.
-- A prompt with no model called the tools from Lua: `std/dir`, `std/grep`, and `std/read` answered inside the directory, and a `..` path, the link, `/etc/hosts`, and the link's target each read as refused or not found.
-- A copy of a journal that an earlier build wrote for `prompts/chat.md` resumed under this build.
-- `web/search` is not checked beyond the Gateway's refusal: this machine's Gateway has no search configured.
-
-Run on 2026-11-18, for the roles on the screen:
-
-- The same three commands pass, with 9 scenarios and 4 unit tests.
-- Four deliberate breakages each failed a test: a typed line shown twice, no wake after an interrupted prompt, a prompt without a terminal, and a reply with no role.
-- Through `run.sh` at a pseudo-terminal, the same model answered a line typed at the prompt and a line typed while it worked, and a blank line and the end of the input each ended the prompt's row.
-- The resume of that run showed the same blocks under the same roles from a pipe, at a pseudo-terminal, and with the output in a file.
-- `prompts/agent.md` showed `tool> Read` between the message and the reply, live and resumed.
-- A prompt whose second task answers while the first waits ended the open prompt's row, printed the reply, and printed the prompt again.
-- A copy of this repository's `chat.db`, which an earlier build wrote, resumed with 8 `user> ` and 8 `assistant> ` blocks, as many as its `inbox_message` and `assistant_reply` records.
-- A line half typed when the reply arrived was split over two rows live, and its resume showed it whole.
-- A person at a real terminal is not checked; a script typed every line above.
-
-Run on 2026-11-18, for the defaults of `run.sh`:
-
-- No Rust file changed, and the same three commands pass, with 9 scenarios and 4 unit tests.
-- `run.sh` with no argument and no `RUNVIL_FILES`, started from another directory, named `~/Downloads` as the real files and opened `agent.db` in the root.
-- Through `run.sh` with no `RUNVIL_FILES`, the same model listed `~/Downloads` and answered 5, the count `ls -A` gives, and fetched `https://github.com/SomeoneToIgnore/`.
-- The resume of that run replayed both tool calls, a resume with an empty `RUNVIL_FILES` stopped at record 9 with both records named, and the next resume with the default passed.
-- A copy of this repository's `chat.db` resumed under `prompts/chat.md` with `~/Downloads` mounted, and with no mount.
-- With a stub in place of `cargo`, `run.sh` mounted nothing for an empty `RUNVIL_FILES`, for a home with no `Downloads`, and for no `HOME`, and it made a relative `RUNVIL_FILES` absolute.
-- With an empty `RUNVIL_PLUGINS`, `prompts/agent.md` was refused with "std is unavailable: runvil/std is not installed".
-- A person at a real terminal is not checked; a pipe gave every line above.
-
-Run on 2026-11-18, for the fetch tool of `prompts/agent.md`:
-
-- No Rust file changed.
-- The operator asked for the name and the place on `https://github.com/SomeoneToIgnore/`, which `https://api.github.com/users/SomeoneToIgnore` gives as Kirill Bulatov and Turku, Finland.
-- Before the change 0 of 3 runs named either, with the system message alone 2 of 3 named both, and with the Lua tool alone 3 of 3 did.
-- The prompt as it stands, with `~/Downloads` mounted, read a real file and then named both in 3 of 3 runs, in 79 to 90 s each.
-- Asked for the version on `https://www.rust-lang.org/`, whose article of 3118 characters lacks it, 3 of 3 runs answered 1.100.0.
-  With the Lua tool and no system message 1 of 3 did, and one run failed after 24 rounds with "tool-call loop did not converge".
-- A prompt with no model called the same Lua tool for 10 cases.
-  A thin article became the whole page, with and without `max_chars`.
-  A long article, a cut article, a `raw` call, a JSON body, and a 404 each returned as `web/fetch` gave them.
-  A text that is not a URL, a call with no URL, and a `raw` that is not a boolean each returned as text and did not raise.
-- The resume of one run replayed the Lua tool and its two calls of `web/fetch` in 2 s, with the same blocks on the screen.
-- Each count above is of 3 runs with one model, `Ornith-1.5-9B-Q4_K_M`.
-
-Run on 2026-11-18, for the tidy-up of the replay code:
-
-- `cargo clippy --workspace --all-targets` and `cargo test --workspace` pass, with 10 scenarios and 4 unit tests.
-- `cargo fmt --all --check` is not run, because `crates/resumable/src/main.rs` holds another change in progress.
-  `rustfmt --check` passes on the other seven files this change touched, and in `main.rs` it reports only `interrupts`, which is that other change.
-- The scenarios passed 60 times in a row.
-- Three deliberate breakages each failed a test: a broker called before its claim is answered, a dropped answer that raises no stop, and a live effect that does not wait for the replay to end.
-  The third failed no test before this change, and the new scenario covers it.
-- No run against a Gateway is checked for this change.
-
-Run on 2026-11-18, for step 12:
-
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 10 scenarios and 4 unit tests.
-- One deliberate breakage failed the test: a screen that drops `log` lines.
-- At a pseudo-terminal, Ctrl-C during a round printed the stop line and `note> the reply ended early: canceled`, the next line got its reply, and Ctrl-C at the prompt exited with code 130.
-  The resume of that run showed the same blocks.
-- With a signal in place of the key, a stop of a round and a stop of a `web/fetch` call inside the Lua tool each left one `Dropped` answer in the journal, and the resume of each showed the same blocks.
-- A run killed in a round resumed, asked the round again, stopped at one signal, and answered the next message.
-- A prompt that starts a slow fetch again after each drop took the stop at the first signal and exited with code 130 at the second.
-- With `max_tool_iterations: 1` in a copy of the prompt, a fetch ended with `note> the reply ended early: tool_loop_exhausted`, and the next message got its reply in the same run.
-- `/draw` printed `note> drawn: 851019`, the conversation went on, and the resume stopped at record 15 with both numbers named.
-- A scratch prompt that seeds from `sys.when` logged the same draws in three resumes, one of them with a new draw after a message, and another journal drew other numbers.
-- The operator's `agent.db` holds an open run that the `prompts/agent.md` of the commit before started, and its resume stops at record 5: the journal holds the Pack's `web/fetch` where the prompt now offers the Lua tool.
-- A person at a real terminal is not checked.
-
-Run on 2026-11-18, for the removal of the screen's tests:
-
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 10 scenarios and 2 unit tests.
-- No run is checked again: the change removes test code only.
-
-Run on 2026-11-25, for the move to the Harness at `5d9c7bf8` and step 6:
-
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 11 scenarios and 1 unit test.
-- The scenarios passed 20 times in a row.
-- One deliberate breakage failed 5 of the 11 scenarios: a resume that passes no seed.
-- In `../runvil-harness-journal`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features` with `CARGO_BUILD_WARNINGS=deny`, `xtask api --check`, `node --test tools/docs-claims.mjs`, and `cargo test -p harness-runner -p runvil -p build-xtask` pass.
-- A scratch Host over that Harness ran `prompts/agent.md` with stub std and web Packs.
-  With `{"root": ...}` the system message named the directory, and with `{}` it named none.
-  `/draw` logged 401984 in three runs with one seed, and 32742 with another.
-- The `resumable` binary, offline, ran a scratch prompt that logs `args.root`, with `RUNVIL_FILES` naming one directory.
-  A resume with another directory was refused before the run started, with both arguments named, and the next resume with the first directory replayed and went on.
-- No run against a Gateway or the real std and web Plugins is checked: `runvil-workshop/target` is not built on this machine.
-
-Run on 2026-11-30, for the move to the Harness at `79515462`:
-
-- The seed change of step 6 applied without a conflict on `79515462`, and `public-api.txt` differs from that commit's by the same two lines.
-- The same Harness checks as on 2026-11-25 pass.
-- In this repository the same three commands pass, with 11 scenarios and 1 unit test, and the scenarios passed 20 times in a row.
-- `Pack::render` returns a `Result` now, and `crates/run-journal/src/packs.rs` wraps the stored tools in `Ok`.
-- The seed change is commit `ae59ad54` on `kb/run-seed` of the fork, and with `Cargo.toml` on that branch and no `[patch]` the same three commands pass.
-- No run against a Gateway or the real Plugins is checked.
-
-Run on 2026-12-01, for step 13:
-
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 11 scenarios and 2 unit tests.
-- With the desk's tool asking for a file, 5 of the 11 scenarios hung until their 20 s timeout before the change, and none after it; the scenarios passed 20 times in a row.
-- One deliberate breakage failed the same 5 scenarios at once: reading an `Exists` record back as a `Stat`.
-- The `resumable` binary, offline, loaded the std Plugin of `runvil-plugin-std` at `f1541bf`, built for contract 0.7, and ran a scratch prompt that calls `std/read` and `std/dir` from Lua.
-  Its resume hung at the first `std/read` before the change, and after it the resume replayed both tools and answered the next line live.
-- After the read file changed, the resume was refused at the answer of its stat, for a longer text and for a text of the same length.
-- A scratch prompt that writes `/draft.md` with `std/write` read it back live after a resume, so the replay rebuilt the file.
-- No run against a Gateway or the web Plugin is checked.
-
-Run on 2026-12-01, for step 8:
-
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace` pass, with 12 scenarios and 2 unit tests, and the scenarios passed 20 times in a row.
-- Before the change, the new scenario failed: the resumed run's live round went to `other-model`, the broker's first.
-- No run against a Gateway is checked, so a real catalog that lists more than one model is not.
-
-Run on 2026-12-01, for the move to the Harness at `4425603e`:
-
-- `kb/run-seed` was rebased onto `4425603e`, where `setup.rs` and `prepare.rs` are folded into `harness.rs`, so the seed change moved there; the commit is `c6afe21e`.
-- In that worktree `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features` with `CARGO_BUILD_WARNINGS=deny`, `cargo doc` with warnings denied, `xtask api --check`, `node --test tools/docs-claims.mjs`, and `cargo test -p harness-runner -p runvil -p build-xtask` pass, and `public-api.txt` differs from `4425603e`'s by the two lines of the seed.
-- In this repository the same three commands pass, with 12 scenarios and 2 unit tests, and the scenarios passed 20 times in a row.
-- The step 8 scenario's expected refusal now names the model as `gateway/stub-model`, as the Harness prints a `ModelId`.
-- The `resumable` binary, offline, with the std Plugin at `f1541bf`, replayed `std/read`, `std/dir`, and `std/write` and answered live, and refused the resume after the read file changed.
-
-Run on 2026-12-01, for `prompts/agent.md` over both real Plugins:
-
-- The `resumable` binary ran `prompts/agent.md` offline, with a mounted directory and the std Plugin at `f1541bf` and the web Plugin at `1d5aefc`, both built for contract 0.7.
-- Before the change, the first message ended the run as failed: `models.get('default')` raised "the caller supplied no model for the default role" outside the `pcall`, so the next start began a new run.
-- The prompt now calls `models.get` inside the `pcall`, so each message logs `note> the reply ended early: lua_runtime` and the run goes on.
-- Two resumes replayed both messages and both draws, `drawn: 267580` and `drawn: 332153`, and a draw after a resume gave a new number.
-- Not checked: a real model round, a `web/fetch` call, and Ctrl-C at a terminal; whether a stopped round still logs `canceled` through the new function is reasoned only.
 
 ## Out of scope
 
