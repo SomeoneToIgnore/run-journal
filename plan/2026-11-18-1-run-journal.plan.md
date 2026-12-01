@@ -393,7 +393,7 @@ The design:
   A new panel still starts a new chat.
   Resume Conversation... opens a panel that shows the agent menu with the unfinished conversations, and choosing one sends `resume` in place of `launch`.
   Continue Last Conversation opens a panel that resumes the newest one, and nothing reopens without the operator.
-  The server takes no message until `Session::replayed` resolves, because a line typed during the replay would be a message that the journal does not hold.
+  The server holds each message sent during the replay and hands it to the run once `Session::replayed` resolves, because one delivered during the replay would land among the recorded messages the replay delivers.
 - **The journal takes the place of the run log for agent runs.**
   Nothing reads the run log, and a tee of both would write each replayed record into it a second time, under a new run.
 - **Closing a conversation leaves its run open.**
