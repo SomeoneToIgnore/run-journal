@@ -350,8 +350,65 @@ The journal must then hold the same records as the first run, and the resumed ru
 
 ### Step 9, open: Workshop
 
-- Workshop shares one `Host` across conversations, so it needs a `Host` per conversation or replay inside the Harness; not checked again at Workshop's `15e879c4`.
-- The UI must keep its session id across a relaunch.
+The request: an unfinished Workshop conversation outlives a relaunch of Workshop, and the operator goes on with it where it stopped.
+The closest behavior Workshop has is the reattach after a socket drops: `{"type":"attach","session":"..."}` replays the conversation's frame log from the top.
+Workshop paths below are relative to `runvil-workshop` at `12cbd07a`.
+
+What Workshop does today:
+
+- The server builds one `Host` at startup and hands it to the run of every conversation (`crates/workshop/server/src/agents.rs` lines 189 to 205 and 366).
+- Each run records into the run log, `harness/runs.db` under the state directory (lines 93 and 402), and nothing reads it back: `agents.rs` is the one user of the crate outside it (`crates/workshop/run-log/README.md` line 3).
+- A conversation lives in an in-memory table under a fresh id (`crates/workshop/agents/src/table.rs` lines 49 to 51).
+- The UI holds that id in its agent panel alone: closing the panel ends the session, and no file of `crates/workshop/ui/src` uses `localStorage`.
+- A launch with no usable Gateway is refused before the agent is read (`agents.rs` lines 436 to 439).
+- Workshop takes the Harness from `cppalliance/runvil-harness` at `a4c98668` (`Cargo.toml` lines 28 to 30).
+
+What blocks it:
+
+- One build cannot hold the Harness of the fork and that of `cppalliance/runvil-harness`: they are two sources, so their `runvil` crates are two crates whose types do not meet.
+  Step 14 comes first, and then Workshop and this crate pin one commit.
+- Workshop needs this crate as a dependency, so the open question of where it lives is decided before.
+
+The design:
+
+- **One journal for each conversation.**
+  A conversation's journal is `harness/conversations/<id>.db` under the state directory, so its id outlives the process.
+  A journal keeps one unfinished run, as this crate does now, and no two conversations share one.
+- **A `Host` for each conversation, over Packs that load once.**
+  At startup the server inserts the mcp Plugin and the Plugin directory into one registry and keeps its entries and its reports.
+  Each conversation gets a new registry with a copy of each entry: the same `PackInfo`, which is `Copy`, the same factory behind its `Arc`, or the same reason of an unavailable Pack, since `runvil::Error` is `Clone`.
+  `Session::harness` wraps those Packs and builds the conversation's `Host`, so no library opens twice and each MCP server keeps one connection.
+- **The setup is the journal's, with Workshop's parts on top.**
+  `Session::setup` gives the recorder, the broker, and the timer, the conversation's tee goes over that recorder, and the filesystem, the user, and the streaming callback are Workshop's own, as in `resumable` (`crates/resumable/src/main.rs` lines 58 to 70).
+  A replayed record passes through the tee, so the conversation's frame log is built again, and a UI that attaches sees the transcript as it does after a reattach.
+- **The server lists the unfinished conversations and resumes one on request.**
+  At startup it reads the unfinished run of each journal, and the frame with the agent list carries each such conversation with its agent and its start.
+  A new frame, `{"type":"resume","session":"..."}`, opens that conversation from its journal and runs it, and a resume of a conversation that already runs attaches to it.
+  A resume with no usable Gateway is refused, as a launch is.
+- **The UI lists them in the agent menu.**
+  The launcher's list gains the unfinished conversations, and choosing one sends `resume` in place of `launch`.
+  The composer stays disabled until `Session::replayed` resolves, because a line typed during the replay would be a message that the journal does not hold.
+
+The order, once the blockers are gone:
+
+1. Workshop on the Harness commit of this crate, with this crate as its dependency.
+2. The journal of each conversation and the `Host` of each conversation, with no change to the wire; a server test launches a conversation, drops the server, and resumes it.
+3. The `resume` frame and the list, with tests of the wire.
+4. The UI.
+
+Costs:
+
+- Each conversation builds a `Host`: one registry of copied entries and one table of Packs, and no library is opened again; not measured.
+- A journal file stays for each conversation until its run ends.
+- Every limit of this crate applies, the refusal of a resume after a read file changed among them.
+
+Left to the owner:
+
+- Whether the journal takes the place of the run log for agent runs.
+  Nothing reads the run log, and a tee of both would write each replayed record into it a second time, under a new run.
+- Whether the journal of a finished conversation is deleted when its run ends, or kept.
+- The agent menu's list and the `resume` frame are new UI and a new entry point.
+- The other way, replay inside the Harness, which the Harness lists as planned work, would let Workshop keep one `Host`; it is work on the Harness that this design does not need.
 
 ### Step 10, dropped: the crate's home
 
