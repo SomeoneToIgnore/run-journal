@@ -392,12 +392,17 @@ The design:
 - **The agent pane offers them through two commands.**
   A new panel still starts a new chat.
   Resume Conversation... opens a panel that shows the agent menu with the unfinished conversations, and choosing one sends `resume` in place of `launch`.
-  Continue Last Conversation opens a panel that resumes the newest one, and nothing reopens without the operator.
+  Continue Last Conversation opens a panel that resumes the newest one.
+  A resume of a conversation another tab holds reveals that tab instead of opening a second one.
   The server holds each message sent during the replay and hands it to the run once `Session::replayed` resolves, because one delivered during the replay would land among the recorded messages the replay delivers.
+- **A tab keeps its conversation across relaunches.**
+  A panel keeps its conversation's id in its layout params, and a restored panel resumes that conversation when the server lists it, or starts a new chat when it does not.
+  A workspace with no file keeps its layout in the user state's `ephemeral_layout` key, so its tabs come back too; an open workspace file keeps its own.
 - **The journal takes the place of the run log for agent runs.**
   Nothing reads the run log, and a tee of both would write each replayed record into it a second time, under a new run.
 - **Closing a conversation leaves its run open.**
   The close stops the run in the process and ends no run in the journal, so the conversation stays in the list and resumes later.
+  Closing a tab sends `{"type":"close"}`, so its run stops instead of going on until Workshop exits.
 - **A journal stays 30 days after its last record, and the server deletes older ones when it reads the list.**
 
 The order:
