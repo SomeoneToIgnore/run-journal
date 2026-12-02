@@ -630,8 +630,9 @@ impl Shared {
                 if (kept.after, kept.check, kept.at) == (stop.after, stop.check, stop.at) =>
             {
                 format!(
-                    "{place} reached {} effects, where the journal's reached {}",
-                    stop.reached, kept.reached
+                    "{place} reached {}, where the journal's reached {}",
+                    effects(stop.reached),
+                    effects(kept.reached)
                 )
             }
             _ => format!(
@@ -990,6 +991,14 @@ fn render(record: &Record) -> String {
         record.task_id,
         record.task_seq
     )
+}
+
+fn effects(count: u32) -> String {
+    if count == 1 {
+        "1 effect".to_owned()
+    } else {
+        format!("{count} effects")
+    }
 }
 
 #[cfg(test)]

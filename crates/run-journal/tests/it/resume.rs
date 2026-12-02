@@ -1716,7 +1716,10 @@ async fn connect(path: &Path) -> turso::Connection {
 async fn stops(path: &Path) -> Vec<(i64, i64)> {
     let connection = connect(path).await;
     let mut rows = connection
-        .query("SELECT position, dropped FROM stops ORDER BY position", ())
+        .query(
+            "SELECT position, dropped FROM stops ORDER BY position, ordinal",
+            (),
+        )
         .await
         .unwrap();
     let mut stops = Vec::new();
