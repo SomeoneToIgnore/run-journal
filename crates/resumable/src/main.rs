@@ -17,7 +17,7 @@ use run_journal::{Journal, Launch, Session};
 use runvil::harness::{HostResources, InferenceBroker, OfflineBroker, insert_plugin_dir};
 use runvil::plugin::PackRegistry;
 use runvil::vfs::{RealBackend, VfsRef, Writability};
-use runvil::{Error, ErrorCode, RunReport, RunSetup};
+use runvil::{Error, ErrorCode, ErrorFact, RunReport, RunSetup};
 use serde_json::json;
 use tokio::signal;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -25,6 +25,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use crate::screen::Screen;
 
 type Failure = Box<dyn error::Error>;
+
+const ABANDON: &str = "RUNNER_ABANDON";
 
 type Gateway = (GatewayEndpoint, SecretString);
 
@@ -40,7 +42,13 @@ async fn main() -> ExitCode {
     match run(Path::new(&journal), Path::new(&prompt)).await {
         Ok(code) => code,
         Err(failure) => {
-            eprintln!("error: {failure}");
+            eprint!("error: {failure}");
+            let mut cause = failure.source();
+            while let Some(error) = cause {
+                eprint!(": {error}");
+                cause = error.source();
+            }
+            eprintln!();
             ExitCode::FAILURE
         }
     }
@@ -133,6 +141,12 @@ async fn run(journal: &Path, prompt: &Path) -> Result<ExitCode, Failure> {
 
 async fn open(journal: &Path, name: &str, args: String) -> Result<Session, Failure> {
     let journal = Journal::open(journal).await?;
+    if env::var(ABANDON).is_ok_and(|abandon| abandon == "1")
+        && let Some((run, _)) = journal.unfinished().await?
+    {
+        journal.abandon(run, "abandoned by the operator").await?;
+        eprintln!("abandoned run {run}; unset {ABANDON} so that a later start resumes its run");
+    }
     match journal.unfinished().await? {
         Some((run, launch)) if launch.prompt == name && launch.args == args => {
             eprintln!("resuming run {run}");
@@ -162,7 +176,21 @@ fn arguments(root: Option<&Path>) -> String {
 }
 
 fn finish(report: Result<RunReport, Error>) -> Result<ExitCode, Failure> {
-    match report?.result {
+    let report = match report {
+        Ok(report) => report,
+        Err(error)
+            if error.code == ErrorCode::RecorderFailed
+                && error.facts.contains_key(&ErrorFact::Run) =>
+        {
+            eprintln!("the run failed: {}", error.located_message());
+            eprintln!(
+                "the journal keeps the run open; set {ABANDON}=1 to abandon it and start a new run"
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+        Err(error) => return Err(Failure::from(error)),
+    };
+    match report.result {
         Ok(text) => {
             println!("{text}");
             Ok(ExitCode::SUCCESS)

@@ -25,6 +25,18 @@ pub enum JournalError {
     RunEnded(i64),
     #[error("journal: corrupt row: {0}")]
     Corrupt(String),
+    #[error("journal: another session writes to this journal")]
+    InUse,
+    #[error("journal: run {0} changed after this session read it, so resume it again")]
+    Changed(i64),
+    #[error(
+        "journal: a session makes one Harness and begins one run, so start or resume another session"
+    )]
+    Begun,
+    #[error("journal: run {0} is unfinished, so resume or abandon it before a new run begins")]
+    Unfinished(i64),
+    #[error("journal: a resumed run must be made by Session::harness, which binds its control")]
+    Unbound,
 }
 
 impl From<turso::Error> for JournalError {

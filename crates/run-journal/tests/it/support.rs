@@ -2,16 +2,19 @@ use std::collections::VecDeque;
 use std::env;
 use std::fs;
 use std::future::{Future, pending};
+use std::hint::spin_loop;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use run_journal::{Journal, Launch, Session};
 use runvil::effect::Round;
-use runvil::harness::{InferenceBroker, PieceSink, Record, RunId, RunMeta, RunRecorder, Timer};
+use runvil::harness::{
+    InferenceBroker, PieceSink, Record, RunId, RunMeta, RunRecorder, StopAt, Timer,
+};
 use runvil::metrics::{CallMetrics, ClientTiming};
 use runvil::model::{
     Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
@@ -27,6 +30,7 @@ use runvil::{
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::sleep;
 
 pub(crate) const DESK: &str = concat!(
     "---\nname: desk\ndescription: Talks with the operator over the desk's notes\nrunvil: 0\n",
@@ -81,6 +85,58 @@ pub(crate) const TASKS: &str = concat!(
     "```\n",
 );
 
+pub(crate) const KEEPS: &str = concat!(
+    "---\nname: desk\ndescription: Keeps a call through a stop, then talks\nrunvil: 0\n",
+    "uses:\n  - user\n  - acme/keep\n",
+    "---\n\n## Main\n\n```lua\n",
+    "local keep = tasks.spawn('../Keep')\n",
+    "tasks.join_any({ keep }, { timeout = 0.05 })\n",
+    "tasks.join({ keep })\n",
+    "while true do\n",
+    "  messages:user(tasks.receive())\n",
+    "end\n",
+    "```\n\n## Keep\n\n```lua\n",
+    "return tools.call('keep/hold')\n",
+    "```\n",
+);
+
+pub(crate) const BURSTS: &str = concat!(
+    "---\nname: desk\ndescription: Keeps a call that panics after a stop, then talks\nrunvil: 0\n",
+    "uses:\n  - user\n  - acme/keep\n",
+    "---\n\n## Main\n\n```lua\n",
+    "local keep = tasks.spawn('../Keep')\n",
+    "tasks.join_any({ keep }, { timeout = 0.05 })\n",
+    "tasks.join({ keep })\n",
+    "while true do\n",
+    "  messages:user(tasks.receive())\n",
+    "end\n",
+    "```\n\n## Keep\n\n```lua\n",
+    "local kept = pcall(tools.call, 'keep/burst')\n",
+    "return tostring(kept)\n",
+    "```\n",
+);
+
+pub(crate) const WAITS: &str = concat!(
+    "---\nname: desk\ndescription: Waits on a call through a stop, then talks\nrunvil: 0\n",
+    "uses:\n  - user\n  - acme/keep\n",
+    "---\n\n## Main\n\n```lua\n",
+    "local keep = tasks.spawn('../Keep')\n",
+    "tasks.join({ keep })\n",
+    "while true do\n",
+    "  messages:user(tasks.receive())\n",
+    "end\n",
+    "```\n\n## Keep\n\n```lua\n",
+    "return tools.call('keep/wait')\n",
+    "```\n",
+);
+
+pub(crate) const DONE: &str = concat!(
+    "---\nname: desk\ndescription: Ends at once\nrunvil: 0\n",
+    "---\n\n## Only\n\n```lua\n",
+    "return 'Done.'\n",
+    "```\n",
+);
+
 pub(crate) const MODEL: &str = "stub-model";
 
 pub(crate) const OTHER_MODEL: &str = "other-model";
@@ -93,8 +149,13 @@ pub(crate) enum Reply {
     Held(&'static str),
     Read,
     ReadTwice,
+    QuietTwice,
     Fail,
     Stuck,
+    Panic,
+    Scan,
+    ScanAt(usize),
+    ScanTwiceAt(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -104,7 +165,12 @@ pub(crate) enum Step {
     Send(&'static str),
     Started(usize),
     Release,
+    Pause(Duration),
+    Noted,
     Stop,
+    StopOnScan,
+    StopOn(fn(&Record) -> bool),
+    StopAfter(Duration),
 }
 
 pub(crate) struct Outcome {
@@ -142,11 +208,19 @@ impl Phase {
         Phase::over(path, source, Script::new(&[], &[])).await
     }
 
+    pub(crate) async fn slow(path: &Path, source: &'static str, listing: Duration) -> Phase {
+        let script = Script {
+            listing,
+            ..Script::new(&[], &[MODEL])
+        };
+        Phase::over(path, source, script).await
+    }
+
     pub(crate) fn uninterrupted(source: &'static str, replies: &[Reply]) -> Phase {
         let script = Arc::new(Script::new(replies, &[MODEL]));
         let reads = Arc::new(AtomicUsize::new(0));
-        let tee = Arc::new(Tee::new(Arc::new(Null)));
-        let packs = desk(&reads);
+        let tee = Arc::new(Tee::new(Arc::new(Null), &script.noted));
+        let packs = desk(&reads, &script);
         let host = Host::builder(finder(source))
             .with_rust_plugin(move |registry| {
                 *registry = packs;
@@ -167,6 +241,10 @@ impl Phase {
             script,
             reads,
         }
+    }
+
+    pub(crate) async fn caught_up(&self) -> bool {
+        self.session.as_ref().unwrap().replayed().await
     }
 
     pub(crate) async fn replayed(&self) {
@@ -207,7 +285,33 @@ impl Phase {
                 Step::Release => {
                     self.script.released.send_replace(true);
                 }
+                Step::Pause(delay) => sleep(delay).await,
+                Step::Noted => {
+                    let mut noted = self.script.noted.subscribe();
+                    within(noted.wait_for(|noted| *noted)).await.unwrap();
+                }
                 Step::Stop => self.control.stop_round(),
+                Step::StopOnScan => {
+                    let mut scanning = self.script.scanning.subscribe();
+                    let control = self.control.clone();
+                    tokio::spawn(async move {
+                        let _ = scanning.wait_for(|scanning| *scanning).await;
+                        control.stop_round();
+                    });
+                }
+                Step::StopOn(trigger) => {
+                    *self.tee.stop_on.lock().unwrap() = Some((trigger, self.control.clone()));
+                }
+                Step::StopAfter(delay) => {
+                    let control = self.control.clone();
+                    tokio::spawn(async move {
+                        let start = Instant::now();
+                        while start.elapsed() < delay {
+                            spin_loop();
+                        }
+                        control.stop_round();
+                    });
+                }
             }
         }
     }
@@ -240,14 +344,14 @@ impl Phase {
         let setup = session
             .setup(script.clone(), Arc::new(Clock { now }))
             .unwrap();
-        let tee = Arc::new(Tee::new(Arc::clone(&setup.recorder)));
+        let tee = Arc::new(Tee::new(Arc::clone(&setup.recorder), &script.noted));
         let setup = RunSetup {
             recorder: tee.clone(),
             has_user: true,
             ..setup
         };
         let harness = session
-            .harness(desk(&reads), finder(source), setup)
+            .harness(desk(&reads, &script), finder(source), setup)
             .unwrap();
         Phase {
             control: harness.control(),
@@ -258,6 +362,40 @@ impl Phase {
             reads,
         }
     }
+}
+
+pub(crate) async fn started(path: &Path, source: &'static str) -> Result<RunReport, Error> {
+    let journal = Journal::open(path).await.unwrap();
+    let launch = Launch {
+        prompt: PROMPT.to_owned(),
+        args: "{}".to_owned(),
+        model: None,
+    };
+    run_to_end(journal.start(launch), source).await
+}
+
+pub(crate) async fn run_to_end(session: Session, source: &'static str) -> Result<RunReport, Error> {
+    within(harness_of(&session, source).unwrap().run()).await
+}
+
+pub(crate) fn harness_of(session: &Session, source: &'static str) -> Result<Harness, Error> {
+    let (packs, setup) = parts_of(session);
+    session.harness(packs, finder(source), setup)
+}
+
+pub(crate) async fn run_past_the_session(
+    session: &Session,
+    source: &'static str,
+) -> Result<RunReport, Error> {
+    let (packs, setup) = parts_of(session);
+    let host = Host::builder(finder(source))
+        .with_rust_plugin(move |registry| {
+            *registry = packs;
+            Ok(())
+        })
+        .build();
+    let prompt = host.parse(PROMPT).unwrap();
+    within(Harness::new(host, prompt, setup).run()).await
 }
 
 pub(crate) async fn uninterrupted(
@@ -307,6 +445,8 @@ pub(crate) fn remove(path: &Path) {
 
 const PROMPT: &str = "desk.md";
 
+const SCAN: usize = 32;
+
 const AWKWARD: f64 = 3.907_800_000_000_000_4;
 
 const GUARD: &str = "untrusted_input_";
@@ -317,16 +457,21 @@ const LATER_START: Timestamp = Timestamp::from_unix_millis(1_700_086_400_000);
 
 const DESK_PACK: PackInfo = PackInfo::new("acme/desk").description("Reads the notes on the desk");
 
+const KEEP_PACK: PackInfo = PackInfo::new("acme/keep").description("Keeps a call through a stop");
+
 static FOLDERS: AtomicUsize = AtomicUsize::new(0);
 
 struct Script {
     catalog: Option<ModelCatalog>,
+    listing: Duration,
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<Vec<String>>>,
     nonces: Mutex<Vec<String>>,
     bound: Mutex<Vec<String>>,
     started: watch::Sender<usize>,
     released: watch::Sender<bool>,
+    scanning: watch::Sender<bool>,
+    noted: Arc<watch::Sender<bool>>,
 }
 
 impl Script {
@@ -345,12 +490,15 @@ impl Script {
         });
         Script {
             catalog,
+            listing: Duration::ZERO,
             replies: Mutex::new(replies.iter().copied().collect::<VecDeque<_>>()),
             requests: Mutex::new(Vec::new()),
             nonces: Mutex::new(Vec::new()),
             bound: Mutex::new(Vec::new()),
             started: watch::Sender::new(0),
             released: watch::Sender::new(false),
+            scanning: watch::Sender::new(false),
+            noted: Arc::new(watch::Sender::new(false)),
         }
     }
 }
@@ -358,7 +506,11 @@ impl Script {
 impl InferenceBroker for Script {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         let catalog = self.catalog.clone();
-        Box::pin(async move { catalog.ok_or_else(unavailable) })
+        let listing = self.listing;
+        Box::pin(async move {
+            sleep(listing).await;
+            catalog.ok_or_else(unavailable)
+        })
     }
 
     fn supports_streaming(&self) -> bool {
@@ -421,7 +573,12 @@ impl InferenceBroker for Script {
                 }
                 Some(Reply::Read) => calls(&tool, &["call-1"]),
                 Some(Reply::ReadTwice) => calls(&tool, &["call-1", "call-2"]),
+                Some(Reply::QuietTwice) => quiet(&tool, &["call-1", "call-2"]),
                 Some(Reply::Stuck) => pending().await,
+                Some(Reply::Panic) => panic!("the script's round panicked"),
+                Some(Reply::Scan) => scan(&tool, &["call-1"], SCAN),
+                Some(Reply::ScanAt(at)) => scan(&tool, &["call-1"], at),
+                Some(Reply::ScanTwiceAt(at)) => scan(&tool, &["call-1", "call-2"], at),
                 Some(Reply::Fail) | None => Err(unavailable()),
             }
         })
@@ -431,6 +588,7 @@ impl InferenceBroker for Script {
 struct Desk {
     read: ToolInfo,
     reads: Arc<AtomicUsize>,
+    script: Arc<Script>,
 }
 
 impl Pack for Desk {
@@ -441,16 +599,29 @@ impl Pack for Desk {
     fn call<'a>(
         &'a self,
         cx: ToolContext<'a>,
-        _args: Value,
+        args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        let requests = if args["scan"] == true {
+            SCAN
+        } else {
+            usize::from(args["quiet"] != true)
+        };
+        let at = args["at"]
+            .as_u64()
+            .map_or(SCAN, |at| usize::try_from(at).unwrap());
         Box::pin(async move {
-            let _ = cx
-                .files()
-                .request(VfsOp::Exists {
-                    path: "/note.md".to_owned(),
-                })
-                .await;
+            for request in 1..=requests {
+                if request == at {
+                    self.script.scanning.send_replace(true);
+                }
+                let _ = cx
+                    .files()
+                    .request(VfsOp::Exists {
+                        path: "/note.md".to_owned(),
+                    })
+                    .await;
+            }
             Ok(ToolOutput::untrusted(format!(
                 "Ship on Friday, read {read}."
             )))
@@ -458,18 +629,55 @@ impl Pack for Desk {
     }
 }
 
+struct Keep {
+    hold: ToolInfo,
+    wait: ToolInfo,
+    burst: ToolInfo,
+    script: Arc<Script>,
+}
+
+impl Pack for Keep {
+    fn tools(&self) -> Vec<ToolInfo> {
+        Vec::from([self.hold.clone(), self.wait.clone(), self.burst.clone()])
+    }
+
+    fn call<'a>(
+        &'a self,
+        cx: ToolContext<'a>,
+        _args: Value,
+    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        let burst = *cx.tool() == self.burst.id;
+        let mut gate = if *cx.tool() == self.wait.id {
+            self.script.released.subscribe()
+        } else {
+            self.script.noted.subscribe()
+        };
+        Box::pin(async move {
+            let _ = gate.wait_for(|open| *open).await;
+            assert!(!burst, "the burst call panics once a stop is noted");
+            Ok(ToolOutput::untrusted("Kept."))
+        })
+    }
+}
+
+type StopOn = (fn(&Record) -> bool, RunControl);
+
 struct Tee {
     inner: Arc<dyn RunRecorder>,
     records: Mutex<Vec<Record>>,
     seen: watch::Sender<usize>,
+    stop_on: Mutex<Option<StopOn>>,
+    noted: Arc<watch::Sender<bool>>,
 }
 
 impl Tee {
-    fn new(inner: Arc<dyn RunRecorder>) -> Tee {
+    fn new(inner: Arc<dyn RunRecorder>, noted: &Arc<watch::Sender<bool>>) -> Tee {
         Tee {
             inner,
             records: Mutex::new(Vec::new()),
             seen: watch::Sender::new(0),
+            stop_on: Mutex::new(None),
+            noted: Arc::clone(noted),
         }
     }
 
@@ -490,11 +698,30 @@ impl RunRecorder for Tee {
 
     fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
+            let stop = {
+                let mut stop_on = self.stop_on.lock().unwrap();
+                if stop_on
+                    .as_ref()
+                    .is_some_and(|(trigger, _)| trigger(&record))
+                {
+                    stop_on.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, control)) = stop {
+                control.stop_round();
+            }
             self.inner.append(run, record.clone()).await?;
             self.records.lock().unwrap().push(record);
             self.seen.send_modify(|seen| *seen += 1);
             Ok(())
         })
+    }
+
+    fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
+        self.noted.send_replace(true);
+        self.inner.record_stop(run, stop)
     }
 
     fn end_run(
@@ -554,8 +781,10 @@ fn finder(source: &'static str) -> Arc<dyn PromptFinder> {
     })
 }
 
-fn desk(reads: &Arc<AtomicUsize>) -> PackRegistry {
+fn desk(reads: &Arc<AtomicUsize>, script: &Arc<Script>) -> PackRegistry {
     let reads = Arc::clone(reads);
+    let desk_script = Arc::clone(script);
+    let keep_script = Arc::clone(script);
     let mut registry = PackRegistry::new();
     registry
         .insert(DESK_PACK, move |id: &PackId| {
@@ -567,17 +796,68 @@ fn desk(reads: &Arc<AtomicUsize>) -> PackRegistry {
             let desk = Desk {
                 read,
                 reads: Arc::clone(&reads),
+                script: Arc::clone(&desk_script),
             };
             Ok(Arc::new(desk) as Arc<dyn Pack>)
         })
         .unwrap();
     registry
+        .insert(KEEP_PACK, move |id: &PackId| {
+            let hold = ToolInfo::new(
+                ToolId::parse(&format!("{id}/hold"))?,
+                "Holds until a stop is noted, and survives it.",
+                json!({ "type": "object", "properties": {} }),
+            )
+            .survives_stop(true);
+            let wait = ToolInfo::new(
+                ToolId::parse(&format!("{id}/wait"))?,
+                "Holds until it is released, and survives a stop.",
+                json!({ "type": "object", "properties": {} }),
+            )
+            .survives_stop(true);
+            let burst = ToolInfo::new(
+                ToolId::parse(&format!("{id}/burst"))?,
+                "Panics once a stop is noted, and survives it.",
+                json!({ "type": "object", "properties": {} }),
+            )
+            .survives_stop(true);
+            let keep = Keep {
+                hold,
+                wait,
+                burst,
+                script: Arc::clone(&keep_script),
+            };
+            Ok(Arc::new(keep) as Arc<dyn Pack>)
+        })
+        .unwrap();
+    registry
+}
+
+fn quiet(tool: &str, ids: &[&str]) -> Result<Box<Completion>, Error> {
+    let calls = ids
+        .iter()
+        .map(|id| ToolCall::from_parts(*id, tool, json!({ "quiet": true })))
+        .collect::<Result<Vec<_>, _>>()?;
+    Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
 }
 
 fn calls(tool: &str, ids: &[&str]) -> Result<Box<Completion>, Error> {
     let calls = ids
         .iter()
         .map(|id| ToolCall::from_parts(*id, tool, json!({})))
+        .collect::<Result<Vec<_>, _>>()?;
+    Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
+}
+
+fn scan(tool: &str, ids: &[&str], at: usize) -> Result<Box<Completion>, Error> {
+    let args = if at == SCAN {
+        json!({ "scan": true })
+    } else {
+        json!({ "scan": true, "at": at })
+    };
+    let calls = ids
+        .iter()
+        .map(|id| ToolCall::from_parts(*id, tool, args.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
 }
@@ -647,4 +927,17 @@ async fn within<Output>(future: impl Future<Output = Output>) -> Output {
     tokio::time::timeout(Duration::from_secs(20), future)
         .await
         .unwrap()
+}
+
+fn parts_of(session: &Session) -> (PackRegistry, RunSetup) {
+    let script = Arc::new(Script::new(&[], &[MODEL]));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let setup = session
+        .setup(script.clone(), Arc::new(Clock { now: LATER_START }))
+        .unwrap();
+    let setup = RunSetup {
+        has_user: true,
+        ..setup
+    };
+    (desk(&reads, &script), setup)
 }

@@ -6,7 +6,7 @@ use runvil::{BoxFuture, Error, ErrorCode, ToolInfo, ToolOutput};
 use serde_json::Value;
 
 use crate::answer;
-use crate::session::{Rendered, Shared};
+use crate::session::{Rendered, Shared, drop_here};
 use crate::vfs;
 
 pub(crate) fn wrap(shared: &Arc<Shared>, registry: PackRegistry) -> Result<PackRegistry, Error> {
@@ -71,6 +71,9 @@ impl Pack for JournalPack {
             let (claim, asked) = self.shared.claim_call(&call);
             for (turn, op) in asked {
                 self.shared.turn(turn).await;
+                if self.shared.diverged() {
+                    drop_here();
+                }
                 let Some(op) = vfs::op(&op) else {
                     let code = ErrorCode::Internal;
                     return Err(Error::new(
@@ -99,12 +102,16 @@ impl Pack for JournalPack {
                     self.shared.turn(turn).await;
                     Ok(tools)
                 }
+                Rendered::Dropped { turn } => self.shared.dropped(turn).await,
+                Rendered::Stopped => self.shared.held().await,
                 Rendered::Unreadable { turn } => {
                     self.shared.turn(turn).await;
                     self.inner.render(cx, offered).await
                 }
                 Rendered::Live => {
-                    self.shared.live().await;
+                    if !self.shared.live().await {
+                        drop_here();
+                    }
                     self.inner.render(cx, offered).await
                 }
             }

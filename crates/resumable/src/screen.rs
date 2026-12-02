@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use runvil::harness::{Record, RecordKind, RunId, RunMeta, RunRecorder};
+use runvil::harness::{Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt};
 use runvil::{BoxFuture, Error};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -120,6 +120,10 @@ impl RunRecorder for Screen {
             }
             Ok(())
         })
+    }
+
+    fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
+        self.inner.record_stop(run, stop)
     }
 
     fn end_run(

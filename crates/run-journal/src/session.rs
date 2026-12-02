@@ -1,22 +1,34 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::future::pending;
-use std::mem;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::future::{Future, poll_fn};
+use std::panic::resume_unwind;
+use std::path::{Path, PathBuf};
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::task::Poll;
+use std::time::Duration;
 
-use runvil::harness::{InferenceBroker, Record, RecordKind, RunId, Timer};
+use runvil::harness::{
+    InferenceBroker, Record, RecordKind, RunId, StopAt, Timer, make_recorder_error,
+};
 use runvil::model::ModelId;
 use runvil::plugin::PackRegistry;
 use runvil::{
     Error, Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup, Timestamp, ToolInfo,
 };
 use serde_json::Value;
+use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::watch;
+use tokio::sync::{OnceCell, watch};
+use tokio::task::{unconstrained, yield_now};
+use tokio::time::{Instant, Sleep, sleep};
 
 use crate::answer;
 use crate::broker::JournalBroker;
 use crate::db::{Db, Stored};
+use crate::error::JournalError;
 use crate::journal::Launch;
 use crate::packs;
 use crate::recorder::JournalRecorder;
@@ -49,6 +61,7 @@ impl Session {
             args: self.shared.launch.args.clone(),
             selected_model,
             seed: self.shared.seed,
+            stops: self.shared.stops.clone(),
             ..RunSetup::new(
                 Arc::new(JournalRecorder::new(Arc::clone(&self.shared))),
                 Arc::new(JournalBroker::new(Arc::clone(&self.shared), broker)),
@@ -71,8 +84,12 @@ impl Session {
             })
             .build();
         let prompt = host.parse(&self.shared.launch.prompt)?;
+        let mut state = self.shared.state();
+        if state.control.is_some() {
+            return Err(make_recorder_error(JournalError::Begun));
+        }
         let harness = Harness::new(host, prompt, setup);
-        self.shared.state().control = Some(harness.control());
+        state.control = Some(harness.control());
         Ok(harness)
     }
 
@@ -85,15 +102,21 @@ impl Session {
         self.shared.replayed().await
     }
 
-    pub(crate) fn new(db: Arc<AsyncMutex<Db>>, launch: Launch, resumed: Option<Resumed>) -> Self {
-        let (run, started_at, seed, old) = match resumed {
+    pub(crate) fn new(
+        db: Arc<AsyncMutex<Db>>,
+        lock: LockFile,
+        launch: Launch,
+        resumed: Option<Resumed>,
+    ) -> Self {
+        let (run, started_at, seed, old, stops) = match resumed {
             Some(resumed) => (
                 Some(resumed.run),
                 Some(resumed.started_at),
                 Some(resumed.seed),
                 resumed.records,
+                resumed.stops,
             ),
-            None => (None, None, None, Vec::new()),
+            None => (None, None, None, Vec::new(), Vec::new()),
         };
         let answers = old
             .iter()
@@ -122,27 +145,48 @@ impl Session {
                 files.entry(key.clone()).or_default().push(index);
             }
         }
+        let releases = releases(&old, &stops);
+        let mut stopped = HashSet::<usize>::new();
+        for stop in &stops {
+            let Ok(at) = usize::try_from(stop.after) else {
+                continue;
+            };
+            let end = at
+                .saturating_add(usize::try_from(stop.reached).unwrap_or(usize::MAX))
+                .min(old.len());
+            stopped.extend((at..end).take_while(|turn| dropped(&old[*turn])));
+        }
         let total = old.len();
         let (progress, _) = watch::channel(Progress {
             cursor: 0,
             total,
+            stops: stops.len(),
             diverged: false,
         });
-        let bound = launch.model.is_some();
+        let bound = OnceCell::new_with(launch.model.is_some().then_some(()));
         Session {
             shared: Arc::new(Shared {
                 db,
                 launch,
+                lock,
+                owned: Mutex::new(None),
+                claimed: AtomicBool::new(false),
+                bound,
                 seed,
+                stops: stops.clone(),
                 progress,
                 state: Mutex::new(State {
                     run,
                     started_at,
-                    bound,
                     next_seq: u64::try_from(total).unwrap_or(u64::MAX),
                     old,
                     answers,
                     files,
+                    stops,
+                    stopped,
+                    releases,
+                    sent: 0,
+                    divergence: None,
                     cursor: 0,
                     rounds: HashMap::new(),
                     calls: Vec::new(),
@@ -171,12 +215,18 @@ pub(crate) struct Resumed {
     pub(crate) started_at: Timestamp,
     pub(crate) seed: RunSeed,
     pub(crate) records: Vec<Stored>,
+    pub(crate) stops: Vec<StopAt>,
 }
 
 pub(crate) struct Shared {
     pub(crate) db: Arc<AsyncMutex<Db>>,
     pub(crate) launch: Launch,
+    lock: LockFile,
+    owned: Mutex<Option<Owned>>,
+    claimed: AtomicBool,
+    bound: OnceCell<()>,
     seed: Option<RunSeed>,
+    stops: Vec<StopAt>,
     progress: watch::Sender<Progress>,
     state: Mutex<State>,
 }
@@ -192,6 +242,7 @@ pub(crate) enum Claim {
     Dropped {
         turn: usize,
     },
+    Stopped,
     Live {
         key: Option<Key>,
     },
@@ -199,6 +250,8 @@ pub(crate) enum Claim {
 
 pub(crate) enum Rendered {
     Stored { turn: usize, tools: Vec<ToolInfo> },
+    Dropped { turn: usize },
+    Stopped,
     Unreadable { turn: usize },
     Live,
 }
@@ -218,31 +271,98 @@ impl Shared {
         self.state().started_at
     }
 
-    pub(crate) fn begin(&self, run: RunId) {
-        let mut state = self.state();
-        state.run = Some(run.get());
-        state.deliver();
+    pub(crate) fn claim(&self) -> bool {
+        self.claimed.swap(true, Ordering::SeqCst)
+    }
+
+    pub(crate) async fn own(&self) -> Result<(), JournalError> {
+        let (run, read, controlled) = {
+            let state = self.state();
+            (state.run, state.old.len(), state.control.is_some())
+        };
+        if !controlled && (read > 0 || !self.stops.is_empty()) {
+            return Err(JournalError::Unbound);
+        }
+        let file = own(&self.lock)?;
+        let mut db = self.db.lock().await;
+        if let Some(run) = run {
+            let row = db.run(run).await?;
+            if row.ended {
+                return Err(JournalError::RunEnded(run));
+            }
+            if row.launch.model != self.launch.model
+                || db.count(run).await? != (read, self.stops.len())
+            {
+                return Err(JournalError::Changed(run));
+            }
+        } else if let Some(latest) = db.latest().await?
+            && !latest.ended
+        {
+            return Err(JournalError::Unfinished(latest.id));
+        }
+        drop(db);
+        *self.owned() = Some(file);
+        Ok(())
+    }
+
+    pub(crate) fn refuse(&self) {
+        self.progress
+            .send_modify(|progress| progress.diverged = true);
+    }
+
+    pub(crate) fn leave(&self) {
+        self.progress.send_if_modified(|progress| {
+            let unsettled = !progress.settled();
+            progress.diverged |= unsettled;
+            unsettled
+        });
+    }
+
+    pub(crate) fn begin(self: &Arc<Self>, run: RunId) -> Result<(), &'static str> {
+        let replaying = {
+            let mut state = self.state();
+            state.run = Some(run.get());
+            state.deliver();
+            state.cursor < state.old.len() || !state.stops.is_empty()
+        };
+        if !replaying {
+            return Ok(());
+        }
+        let runtime = Handle::try_current().map_err(|_| NO_RUNTIME)?;
+        runtime.spawn(watch_replay(
+            Arc::downgrade(self),
+            self.progress.subscribe(),
+            Box::pin(sleep(REPLAY_STALL)),
+        ));
+        Ok(())
     }
 
     pub(crate) async fn bind(&self, model: &ModelId) {
         if model.server() != ModelId::GATEWAY {
             return;
         }
-        let run = {
-            let mut state = self.state();
-            if mem::replace(&mut state.bound, true) {
-                return;
-            }
-            state.run
-        };
-        if let Some(run) = run {
-            let _ = self.db.lock().await.bind(run, model.name()).await;
-        }
+        self.bound
+            .get_or_init(|| async {
+                let run = self.state().run;
+                if let Some(run) = run {
+                    let mut db = loop {
+                        if let Ok(db) = self.db.try_lock() {
+                            break db;
+                        }
+                        yield_now().await;
+                    };
+                    let _ = db.bind(run, model.name()).await;
+                }
+            })
+            .await;
     }
 
     pub(crate) fn ending(&self, result: &Result<String, Error>) -> Result<(), String> {
         let state = self.state();
-        if state.cursor == state.old.len() {
+        if let Some(divergence) = &state.divergence {
+            return Err(divergence.clone());
+        }
+        if state.cursor == state.old.len() && state.stops.is_empty() {
             return Ok(());
         }
         self.progress
@@ -251,8 +371,16 @@ impl Shared {
             Ok(_) => "a result".to_owned(),
             Err(error) => format!("the error: {}", error.located_message()),
         };
+        let pending = state.stops.first().map_or_else(String::new, |stop| {
+            format!(
+                ", before its stop at check {} {} after record {}",
+                stop.check,
+                stop.at.as_str(),
+                stop.after
+            )
+        });
         Err(format!(
-            "the run ended after replaying {} of the journal's {} records, so the journal keeps the run open; it ended with {ended}",
+            "the run ended after replaying {} of the journal's {} records{pending}, so the journal keeps the run open; it ended with {ended}",
             state.cursor,
             state.old.len()
         ))
@@ -260,11 +388,34 @@ impl Shared {
 
     pub(crate) fn observe(&self, record: &Record) -> Observed {
         let mut state = self.state();
+        if let Some(divergence) = &state.divergence {
+            return Observed::Diverged(divergence.clone());
+        }
         let key = key(record);
         match record.kind {
             RecordKind::Effect => state.note(&key, &record.payload),
             RecordKind::Answer => state.settle(&key),
             RecordKind::Event => {}
+        }
+        if let Some(stop) = state
+            .stops
+            .first()
+            .copied()
+            .filter(|stop| u64::try_from(state.cursor).is_ok_and(|cursor| stop.after <= cursor))
+        {
+            let divergence = format!(
+                "replay diverged at record {} of run {}: the run produced {} before its stop at check {} {} after record {}",
+                state.cursor,
+                state.run.unwrap_or_default(),
+                render(record),
+                stop.check,
+                stop.at.as_str(),
+                stop.after
+            );
+            state.divergence = Some(divergence.clone());
+            self.progress
+                .send_modify(|progress| progress.diverged = true);
+            return Observed::Diverged(divergence);
         }
         if state.cursor == state.old.len() {
             let answer = (record.kind == RecordKind::Answer)
@@ -278,23 +429,30 @@ impl Shared {
             return Observed::Live { seq, answer };
         }
         let kept = &state.old[state.cursor].record;
-        if (kept.kind, &kept.task_id, kept.task_seq, &kept.payload)
-            != (
-                record.kind,
-                &record.task_id,
-                record.task_seq,
-                &record.payload,
-            )
-        {
-            self.progress
-                .send_modify(|progress| progress.diverged = true);
-            return Observed::Diverged(format!(
+        if (
+            kept.kind,
+            &kept.task_id,
+            kept.task_seq,
+            kept.effect_id,
+            &kept.payload,
+        ) != (
+            record.kind,
+            &record.task_id,
+            record.task_seq,
+            record.effect_id,
+            &record.payload,
+        ) {
+            let divergence = format!(
                 "replay diverged at record {} of run {}: the journal holds {}, the run produced {}",
                 state.cursor,
                 state.run.unwrap_or_default(),
                 render(kept),
                 render(record)
-            ));
+            );
+            state.divergence = Some(divergence.clone());
+            self.progress
+                .send_modify(|progress| progress.diverged = true);
+            return Observed::Diverged(divergence);
         }
         state.cursor += 1;
         state.deliver();
@@ -362,6 +520,12 @@ impl Shared {
         let Some(turn) = state.answers.get(&pending.key).copied() else {
             return Rendered::Live;
         };
+        if state.stopped.contains(&turn) {
+            return Rendered::Stopped;
+        }
+        if dropped(&state.old[turn]) {
+            return Rendered::Dropped { turn };
+        }
         let tools = set
             .and_then(|set| {
                 state.old[turn]
@@ -400,13 +564,12 @@ impl Shared {
                 self.turn(turn).await;
                 stored(answer.as_ref(), &payload)
             }
-            Claim::Dropped { turn } => {
-                self.turn(turn).await;
-                self.stop();
-                pending().await
-            }
+            Claim::Dropped { turn } => self.dropped(turn).await,
+            Claim::Stopped => self.held().await,
             Claim::Live { key } => {
-                self.live().await;
+                if !self.live().await {
+                    drop_here();
+                }
                 let answer = live().await;
                 if let Some(key) = key {
                     self.stash(key, full(&answer));
@@ -417,14 +580,76 @@ impl Shared {
     }
 
     pub(crate) async fn turn(&self, turn: usize) {
+        let later = self
+            .stops
+            .iter()
+            .filter(|stop| usize::try_from(stop.after).map_or(true, |after| after > turn))
+            .count();
         let mut progress = self.progress.subscribe();
-        let _ = progress.wait_for(|progress| progress.cursor >= turn).await;
+        let _ = unconstrained(progress.wait_for(|progress| {
+            progress.diverged || (progress.cursor >= turn && progress.stops <= later)
+        }))
+        .await;
     }
 
-    pub(crate) async fn live(&self) {
-        if !self.replayed().await {
-            pending::<()>().await;
+    pub(crate) async fn dropped<T>(&self, turn: usize) -> T {
+        self.turn(turn).await;
+        drop_here()
+    }
+
+    pub(crate) async fn held<T>(&self) -> T {
+        let mut progress = self.progress.subscribe();
+        let _ = progress.wait_for(|progress| progress.diverged).await;
+        drop_here()
+    }
+
+    pub(crate) fn stopped(&self, stop: StopAt) -> Result<bool, String> {
+        let mut state = self.state();
+        if let Some(divergence) = &state.divergence {
+            return Err(divergence.clone());
         }
+        if state.stops.first() == Some(&stop) {
+            state.stops.remove(0);
+            let stops = state.stops.len();
+            self.progress.send_modify(|progress| progress.stops = stops);
+            return Ok(false);
+        }
+        if state.cursor == state.old.len() && state.stops.is_empty() {
+            return Ok(true);
+        }
+        let place = format!(
+            "replay diverged at record {} of run {}: the run's stop at its check {} {} after record {}",
+            state.cursor,
+            state.run.unwrap_or_default(),
+            stop.check,
+            stop.at.as_str(),
+            stop.after
+        );
+        let divergence = match state.stops.first() {
+            Some(kept)
+                if (kept.after, kept.check, kept.at) == (stop.after, stop.check, stop.at) =>
+            {
+                format!(
+                    "{place} reached {} effects, where the journal's reached {}",
+                    stop.reached, kept.reached
+                )
+            }
+            _ => format!(
+                "{place} is not one the journal holds, as a stop the Host raised during the replay or a run that took another path makes"
+            ),
+        };
+        state.divergence = Some(divergence.clone());
+        self.progress
+            .send_modify(|progress| progress.diverged = true);
+        Err(divergence)
+    }
+
+    pub(crate) async fn live(&self) -> bool {
+        self.replayed().await
+    }
+
+    pub(crate) fn diverged(&self) -> bool {
+        self.progress.borrow().diverged
     }
 
     pub(crate) async fn replayed(&self) -> bool {
@@ -435,43 +660,151 @@ impl Shared {
             .is_ok_and(|progress| !progress.diverged)
     }
 
+    fn stall(&self) {
+        let control = {
+            let mut state = self.state();
+            if state.divergence.is_some() {
+                return;
+            }
+            let run = state.run.unwrap_or_default();
+            let stalled = if state.cursor < state.old.len() {
+                format!(
+                    "replay stalled at record {} of the journal's {} records of run {run}",
+                    state.cursor,
+                    state.old.len()
+                )
+            } else if let Some(stop) = state.stops.first() {
+                format!(
+                    "replay stalled after the journal's {} records of run {run}, before its stop at check {} {} after record {}",
+                    state.old.len(),
+                    stop.check,
+                    stop.at.as_str(),
+                    stop.after
+                )
+            } else {
+                return;
+            };
+            state.divergence = Some(format!(
+                "{stalled}: it made no progress for {} s",
+                REPLAY_STALL.as_secs()
+            ));
+            state.control.clone()
+        };
+        self.progress
+            .send_modify(|progress| progress.diverged = true);
+        if let Some(control) = control {
+            control.cancel();
+        }
+    }
+
     fn stash(&self, key: Key, answer: Option<Value>) {
         if let Some(answer) = answer {
             self.state().stash.insert(key, answer);
         }
     }
 
-    fn stop(&self) {
-        if let Some(control) = &self.state().control {
-            control.stop_round();
-        }
-    }
-
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn owned(&self) -> MutexGuard<'_, Option<Owned>> {
+        self.owned.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LockFile {
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) id: Option<Holder>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holder {
+    File(u64, u64),
+    Memory(u64),
+}
+
+pub(crate) struct Owned {
+    _file: Option<File>,
+    id: Option<Holder>,
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            claimed().retain(|held| *held != id);
+        }
+    }
+}
+
+pub(crate) fn own(lock: &LockFile) -> Result<Owned, JournalError> {
+    let file = lock.path.as_deref().map(locked).transpose()?;
+    if let Some(id) = lock.id {
+        let mut held = claimed();
+        if held.contains(&id) {
+            return Err(JournalError::InUse);
+        }
+        held.push(id);
+    }
+    Ok(Owned {
+        _file: file,
+        id: lock.id,
+    })
+}
+
+pub(crate) fn drop_here() -> ! {
+    resume_unwind(Box::new(REPLAYED_DROP))
+}
+
+fn claimed() -> MutexGuard<'static, Vec<Holder>> {
+    static CLAIMED: Mutex<Vec<Holder>> = Mutex::new(Vec::new());
+    CLAIMED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn locked(path: &Path) -> Result<File, JournalError> {
+    let io = |source| JournalError::Io {
+        context: format!("lock {}", path.display()),
+        source,
+    };
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(io)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(JournalError::InUse),
+        Err(TryLockError::Error(source)) => return Err(io(source)),
+    }
+    Ok(file)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Progress {
     cursor: usize,
     total: usize,
+    stops: usize,
     diverged: bool,
 }
 
 impl Progress {
     fn settled(self) -> bool {
-        self.diverged || self.cursor >= self.total
+        self.diverged || (self.cursor >= self.total && self.stops == 0)
     }
 }
 
 struct State {
     run: Option<i64>,
     started_at: Option<Timestamp>,
-    bound: bool,
     old: Vec<Stored>,
     answers: HashMap<Key, usize>,
     files: HashMap<Key, Vec<usize>>,
+    stops: Vec<StopAt>,
+    stopped: HashSet<usize>,
+    releases: Vec<(usize, usize)>,
+    sent: usize,
+    divergence: Option<String>,
     cursor: usize,
     next_seq: u64,
     rounds: HashMap<u64, Key>,
@@ -535,8 +868,11 @@ impl State {
         let Some(turn) = key.as_ref().and_then(|key| self.answers.get(key)).copied() else {
             return Claim::Live { key };
         };
+        if self.stopped.contains(&turn) {
+            return Claim::Stopped;
+        }
         let stored = &self.old[turn];
-        if stored.record.payload == "Dropped" {
+        if dropped(stored) {
             return Claim::Dropped { turn };
         }
         Claim::Stored {
@@ -546,29 +882,93 @@ impl State {
         }
     }
 
-    fn deliver(&self) {
+    fn deliver(&mut self) {
         let Some(control) = &self.control else {
             return;
         };
-        if self.cursor > 0 && self.old.get(self.cursor - 1).is_some_and(message) {
-            return;
-        }
-        for old in self.old[self.cursor.min(self.old.len())..]
-            .iter()
-            .take_while(|old| message(old))
+        while let Some(&(at, release)) = self.releases.get(self.sent)
+            && self.cursor >= release
         {
-            let text = old.record.payload.get("text");
+            let text = self.old[at].record.payload.get("text");
             if let Some(text) = text.and_then(Value::as_str) {
                 let _ = control.send(text.to_owned());
             }
+            self.sent += 1;
         }
     }
 }
 
 const SHOWN: usize = 200;
 
+const DROPPED: &str = "Dropped";
+
+const REPLAY_STALL: Duration = Duration::from_secs(30);
+
+const NO_RUNTIME: &str = "a replay needs a Tokio runtime with its timer to bound its stalls";
+
+const REPLAYED_DROP: &str = "the journal replays this effect's recorded drop";
+
+async fn watch_replay(
+    shared: Weak<Shared>,
+    mut progress: watch::Receiver<Progress>,
+    mut stall: Pin<Box<Sleep>>,
+) {
+    if progress
+        .wait_for(|progress| progress.cursor > 0 || progress.settled())
+        .await
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        if progress.borrow_and_update().settled() {
+            return;
+        }
+        stall.as_mut().reset(Instant::now() + REPLAY_STALL);
+        let mut changed = pin!(progress.changed());
+        let advanced = poll_fn(|cx| {
+            if let Poll::Ready(changed) = changed.as_mut().poll(cx) {
+                return Poll::Ready(changed.is_ok());
+            }
+            stall.as_mut().poll(cx).map(|()| false)
+        })
+        .await;
+        if !advanced {
+            if stall.is_elapsed()
+                && let Some(shared) = shared.upgrade()
+            {
+                shared.stall();
+            }
+            return;
+        }
+    }
+}
+
+fn dropped(stored: &Stored) -> bool {
+    stored.record.kind == RecordKind::Answer && stored.record.payload == DROPPED
+}
+
 fn key(record: &Record) -> Key {
     (record.task_id.clone(), record.task_seq)
+}
+
+fn releases(old: &[Stored], stops: &[StopAt]) -> Vec<(usize, usize)> {
+    let mut releases = Vec::<(usize, usize)>::new();
+    for at in (0..old.len()).filter(|at| message(&old[*at])) {
+        let release = match releases.last() {
+            Some(&(previous, release))
+                if previous + 1 == at
+                    && !stops
+                        .iter()
+                        .any(|stop| usize::try_from(stop.after) == Ok(at)) =>
+            {
+                release
+            }
+            _ => at,
+        };
+        releases.push((at, release));
+    }
+    releases
 }
 
 fn message(old: &Stored) -> bool {
@@ -590,4 +990,59 @@ fn render(record: &Record) -> String {
         record.task_id,
         record.task_seq
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::{Future, poll_fn};
+    use std::path::Path;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::Poll;
+    use std::time::Duration;
+
+    use runvil::model::ModelId;
+    use tokio::sync::Mutex as AsyncMutex;
+    use tokio::time::timeout;
+
+    use super::{LockFile, Session};
+    use crate::db::Db;
+    use crate::journal::Launch;
+
+    #[tokio::test]
+    async fn a_binding_round_never_waits_in_line_for_the_journal_ahead_of_the_loop() {
+        let db = Arc::new(AsyncMutex::new(
+            Db::open(Path::new(":memory:")).await.unwrap(),
+        ));
+        let session = Session::new(
+            Arc::clone(&db),
+            LockFile {
+                path: None,
+                id: None,
+            },
+            Launch {
+                prompt: "desk.md".to_owned(),
+                args: "{}".to_owned(),
+                model: None,
+            },
+            None,
+        );
+        session.shared.state().run = Some(1);
+        let model = ModelId::gateway("stub-model").unwrap();
+        let reader = db.lock().await;
+        let mut binding = pin!(session.shared.bind(&model));
+        let mut appending = pin!(async { drop(db.lock().await) });
+        let first = poll_fn(|cx| {
+            Poll::Ready((
+                binding.as_mut().poll(cx).is_pending(),
+                appending.as_mut().poll(cx).is_pending(),
+            ))
+        })
+        .await;
+        drop(reader);
+
+        let appended = timeout(Duration::from_secs(1), appending).await;
+
+        assert_eq!((first, appended), ((true, true), Ok(())));
+    }
 }
