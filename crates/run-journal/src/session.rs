@@ -145,6 +145,13 @@ impl Session {
                 files.entry(key.clone()).or_default().push(index);
             }
         }
+        let unchecked = files
+            .values()
+            .flatten()
+            .filter(|index| reads(&old[**index].record.payload))
+            .filter_map(|index| answers.get(&key(&old[*index].record)).copied())
+            .filter(|answer| old[*answer].record.payload.get("VfsReceipt").is_some())
+            .collect::<HashSet<_>>();
         let releases = releases(&old, &stops);
         let mut stopped = HashSet::<usize>::new();
         for stop in &stops {
@@ -182,6 +189,7 @@ impl Session {
                     old,
                     answers,
                     files,
+                    unchecked,
                     stops,
                     stopped,
                     releases,
@@ -429,19 +437,17 @@ impl Shared {
             return Observed::Live { seq, answer };
         }
         let kept = &state.old[state.cursor].record;
-        if (
-            kept.kind,
-            &kept.task_id,
-            kept.task_seq,
-            kept.effect_id,
-            &kept.payload,
-        ) != (
-            record.kind,
-            &record.task_id,
-            record.task_seq,
-            record.effect_id,
-            &record.payload,
-        ) {
+        let placed = (kept.kind, &kept.task_id, kept.task_seq, kept.effect_id)
+            == (
+                record.kind,
+                &record.task_id,
+                record.task_seq,
+                record.effect_id,
+            );
+        let answered = kept.payload == record.payload
+            || (state.unchecked.contains(&state.cursor)
+                && record.payload.get("VfsReceipt").is_some());
+        if !(placed && answered) {
             let divergence = format!(
                 "replay diverged at record {} of run {}: the journal holds {}, the run produced {}",
                 state.cursor,
@@ -801,6 +807,7 @@ struct State {
     old: Vec<Stored>,
     answers: HashMap<Key, usize>,
     files: HashMap<Key, Vec<usize>>,
+    unchecked: HashSet<usize>,
     stops: Vec<StopAt>,
     stopped: HashSet<usize>,
     releases: Vec<(usize, usize)>,
@@ -903,6 +910,16 @@ const SHOWN: usize = 200;
 
 const DROPPED: &str = "Dropped";
 
+const READS: [&str; 7] = [
+    "Read",
+    "ReadNumbered",
+    "ReadRange",
+    "Glob",
+    "Exists",
+    "Stat",
+    "List",
+];
+
 const REPLAY_STALL: Duration = Duration::from_secs(30);
 
 const NO_RUNTIME: &str = "a replay needs a Tokio runtime with its timer to bound its stalls";
@@ -993,6 +1010,14 @@ fn render(record: &Record) -> String {
     )
 }
 
+fn reads(effect: &Value) -> bool {
+    effect
+        .pointer("/Vfs/op")
+        .and_then(Value::as_object)
+        .and_then(|op| op.keys().next())
+        .is_some_and(|kind| READS.contains(&kind.as_str()))
+}
+
 fn effects(count: u32) -> String {
     if count == 1 {
         "1 effect".to_owned()
@@ -1011,10 +1036,11 @@ mod tests {
     use std::time::Duration;
 
     use runvil::model::ModelId;
+    use serde_json::{Map, Value, json};
     use tokio::sync::Mutex as AsyncMutex;
     use tokio::time::timeout;
 
-    use super::{LockFile, Session};
+    use super::{LockFile, Session, reads};
     use crate::db::Db;
     use crate::journal::Launch;
 
@@ -1053,5 +1079,46 @@ mod tests {
         let appended = timeout(Duration::from_secs(1), appending).await;
 
         assert_eq!((first, appended), ((true, true), Ok(())));
+    }
+
+    #[test]
+    fn only_the_seven_read_operations_count_as_reads() {
+        let kinds = [
+            "Write",
+            "Append",
+            "Read",
+            "ReadNumbered",
+            "StrReplace",
+            "Delete",
+            "Glob",
+            "Exists",
+            "Stat",
+            "List",
+            "ReadRange",
+            "Mkdir",
+            "Remove",
+            "Rename",
+            "Copy",
+        ];
+        let read = kinds
+            .into_iter()
+            .filter(|kind| {
+                let op = Map::from_iter([(String::from(*kind), json!({}))]);
+                reads(&json!({ "Vfs": { "call": 1, "op": Value::Object(op) } }))
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            read,
+            [
+                "Read",
+                "ReadNumbered",
+                "Glob",
+                "Exists",
+                "Stat",
+                "List",
+                "ReadRange"
+            ]
+        );
     }
 }

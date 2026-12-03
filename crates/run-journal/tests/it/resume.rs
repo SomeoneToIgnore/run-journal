@@ -21,8 +21,8 @@ use tokio::time::{sleep, timeout};
 
 use crate::support::{
     BARE, BURSTS, DESK, DONE, KEEPS, MODEL, ONCE, OTHER_MODEL, Phase, Reply, Step, TASKS, WAITS,
-    harness_of, journal, journal_path, remove, run_past_the_session, run_to_end, started,
-    unfinished, uninterrupted,
+    blocked_note, harness_of, journal, journal_path, note, remove, run_past_the_session,
+    run_to_end, started, unfinished, uninterrupted,
 };
 
 #[tokio::test]
@@ -585,6 +585,82 @@ async fn a_run_cut_during_its_first_round_keeps_the_model_that_round_was_bound_t
     let after = phase.cut().await;
 
     assert_eq!(after.bound, [MODEL]);
+    remove(&path);
+}
+
+#[tokio::test]
+async fn a_call_whose_file_read_answers_otherwise_on_resume_still_replays() {
+    let path = journal_path("changed_read");
+    let phase = Phase::journaled(&path, DESK, &[Reply::Read, Reply::Text("Friday.")]).await;
+    phase
+        .play(&[
+            Step::Wait(1),
+            Step::Send("What do the notes say?"),
+            Step::Wait(2),
+        ])
+        .await;
+    phase.cut().await;
+
+    assert_eq!(
+        failure_of(Phase::over_files(&path, DESK, note()).await).await,
+        None
+    );
+    remove(&path);
+}
+
+#[tokio::test]
+async fn a_call_whose_file_write_answers_otherwise_on_resume_diverges() {
+    let path = journal_path("changed_write");
+    let phase = Phase::journaled(&path, DESK, &[Reply::Write, Reply::Text("Saved.")]).await;
+    phase
+        .play(&[Step::Wait(1), Step::Send("Save the note."), Step::Wait(2)])
+        .await;
+    phase.cut().await;
+
+    let failure = failure_of(Phase::over_files(&path, DESK, blocked_note()).await).await;
+
+    assert_eq!(
+        failure
+            .as_deref()
+            .and_then(|failure| failure.split(": the journal holds").next()),
+        Some(
+            "the run could not be recorded: the run recorder failed: replay diverged at record 15 of run 1"
+        )
+    );
+    remove(&path);
+}
+
+#[tokio::test]
+async fn a_read_the_journal_holds_as_dropped_still_diverges_on_resume() {
+    let path = journal_path("dropped_read");
+    let phase = Phase::journaled(&path, DESK, &[Reply::Read, Reply::Text("Friday.")]).await;
+    phase
+        .play(&[
+            Step::Wait(1),
+            Step::Send("What do the notes say?"),
+            Step::Wait(2),
+        ])
+        .await;
+    phase.cut().await;
+    connect(&path)
+        .await
+        .execute(
+            "UPDATE records SET payload = '\"Dropped\"' WHERE seq = 15",
+            (),
+        )
+        .await
+        .unwrap();
+
+    let failure = resume_failure(&path, DESK).await;
+
+    assert_eq!(
+        failure
+            .as_deref()
+            .and_then(|failure| failure.split(": the journal holds").next()),
+        Some(
+            "the run could not be recorded: the run recorder failed: replay diverged at record 15 of run 1"
+        )
+    );
     remove(&path);
 }
 
@@ -1689,7 +1765,10 @@ async fn a_resume_whose_model_listing_outlasts_the_stall_timeout_still_replays()
 }
 
 async fn resume_failure(path: &Path, source: &'static str) -> Option<String> {
-    let phase = Phase::journaled(path, source, &[]).await;
+    failure_of(Phase::journaled(path, source, &[]).await).await
+}
+
+async fn failure_of(phase: Phase) -> Option<String> {
     let caught_up = timeout(Duration::from_secs(45), phase.caught_up())
         .await
         .unwrap();

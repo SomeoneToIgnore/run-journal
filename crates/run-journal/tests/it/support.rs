@@ -22,7 +22,7 @@ use runvil::model::{
 };
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
-use runvil::vfs::VfsOp;
+use runvil::vfs::{Origin, VfsOp, VfsRef};
 use runvil::{
     BoxFuture, Error, ErrorCode, Harness, Host, PromptFinder, RunControl, RunReport, RunSetup,
     Timestamp, ToolId, ToolInfo, ToolOutput,
@@ -150,6 +150,7 @@ pub(crate) enum Reply {
     Read,
     ReadTwice,
     QuietTwice,
+    Write,
     Fail,
     Stuck,
     Panic,
@@ -192,7 +193,17 @@ pub(crate) struct Phase {
 
 impl Phase {
     pub(crate) async fn journaled(path: &Path, source: &'static str, replies: &[Reply]) -> Phase {
-        Phase::over(path, source, Script::new(replies, &[MODEL])).await
+        Phase::over(
+            path,
+            source,
+            Script::new(replies, &[MODEL]),
+            VfsRef::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn over_files(path: &Path, source: &'static str, files: VfsRef) -> Phase {
+        Phase::over(path, source, Script::new(&[], &[MODEL]), files).await
     }
 
     pub(crate) async fn listing(
@@ -201,11 +212,17 @@ impl Phase {
         replies: &[Reply],
         models: &[&'static str],
     ) -> Phase {
-        Phase::over(path, source, Script::new(replies, models)).await
+        Phase::over(
+            path,
+            source,
+            Script::new(replies, models),
+            VfsRef::default(),
+        )
+        .await
     }
 
     pub(crate) async fn unlisted(path: &Path, source: &'static str) -> Phase {
-        Phase::over(path, source, Script::new(&[], &[])).await
+        Phase::over(path, source, Script::new(&[], &[]), VfsRef::default()).await
     }
 
     pub(crate) async fn slow(path: &Path, source: &'static str, listing: Duration) -> Phase {
@@ -213,7 +230,7 @@ impl Phase {
             listing,
             ..Script::new(&[], &[MODEL])
         };
-        Phase::over(path, source, script).await
+        Phase::over(path, source, script, VfsRef::default()).await
     }
 
     pub(crate) fn uninterrupted(source: &'static str, replies: &[Reply]) -> Phase {
@@ -327,7 +344,7 @@ impl Phase {
         (report, outcome(&self.tee, &self.script, &self.reads))
     }
 
-    async fn over(path: &Path, source: &'static str, script: Script) -> Phase {
+    async fn over(path: &Path, source: &'static str, script: Script, files: VfsRef) -> Phase {
         let journal = Journal::open(path).await.unwrap();
         let (session, now) = if let Some((run, _)) = journal.unfinished().await.unwrap() {
             (journal.resume(run).await.unwrap(), LATER_START)
@@ -349,7 +366,8 @@ impl Phase {
             recorder: tee.clone(),
             has_user: true,
             ..setup
-        };
+        }
+        .vfs(files);
         let harness = session
             .harness(desk(&reads, &script), finder(source), setup)
             .unwrap();
@@ -362,6 +380,26 @@ impl Phase {
             reads,
         }
     }
+}
+
+pub(crate) fn note() -> VfsRef {
+    let files = VfsRef::default();
+    files
+        .acquire(Origin::new("the note"))
+        .unwrap()
+        .write("/note.md", b"Ship on Friday.")
+        .unwrap();
+    files
+}
+
+pub(crate) fn blocked_note() -> VfsRef {
+    let files = VfsRef::default();
+    files
+        .acquire(Origin::new("the blocked note"))
+        .unwrap()
+        .mkdir("/note.md", false)
+        .unwrap();
+    files
 }
 
 pub(crate) async fn started(path: &Path, source: &'static str) -> Result<RunReport, Error> {
@@ -574,6 +612,7 @@ impl InferenceBroker for Script {
                 Some(Reply::Read) => calls(&tool, &["call-1"]),
                 Some(Reply::ReadTwice) => calls(&tool, &["call-1", "call-2"]),
                 Some(Reply::QuietTwice) => quiet(&tool, &["call-1", "call-2"]),
+                Some(Reply::Write) => writes(&tool, &["call-1"]),
                 Some(Reply::Stuck) => pending().await,
                 Some(Reply::Panic) => panic!("the script's round panicked"),
                 Some(Reply::Scan) => scan(&tool, &["call-1"], SCAN),
@@ -615,12 +654,17 @@ impl Pack for Desk {
                 if request == at {
                     self.script.scanning.send_replace(true);
                 }
-                let _ = cx
-                    .files()
-                    .request(VfsOp::Exists {
+                let op = if args["write"] == true {
+                    VfsOp::Write {
                         path: "/note.md".to_owned(),
-                    })
-                    .await;
+                        contents: b"Saved.".to_vec(),
+                    }
+                } else {
+                    VfsOp::Exists {
+                        path: "/note.md".to_owned(),
+                    }
+                };
+                let _ = cx.files().request(op).await;
             }
             Ok(ToolOutput::untrusted(format!(
                 "Ship on Friday, read {read}."
@@ -834,17 +878,21 @@ fn desk(reads: &Arc<AtomicUsize>, script: &Arc<Script>) -> PackRegistry {
 }
 
 fn quiet(tool: &str, ids: &[&str]) -> Result<Box<Completion>, Error> {
-    let calls = ids
-        .iter()
-        .map(|id| ToolCall::from_parts(*id, tool, json!({ "quiet": true })))
-        .collect::<Result<Vec<_>, _>>()?;
-    Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
+    with_args(tool, ids, &json!({ "quiet": true }))
+}
+
+fn writes(tool: &str, ids: &[&str]) -> Result<Box<Completion>, Error> {
+    with_args(tool, ids, &json!({ "write": true }))
 }
 
 fn calls(tool: &str, ids: &[&str]) -> Result<Box<Completion>, Error> {
+    with_args(tool, ids, &json!({}))
+}
+
+fn with_args(tool: &str, ids: &[&str], args: &Value) -> Result<Box<Completion>, Error> {
     let calls = ids
         .iter()
-        .map(|id| ToolCall::from_parts(*id, tool, json!({})))
+        .map(|id| ToolCall::from_parts(*id, tool, args.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
 }
