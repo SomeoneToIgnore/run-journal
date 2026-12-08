@@ -727,6 +727,7 @@ pub(crate) struct LockFile {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Holder {
+    #[cfg(unix)]
     File(u64, u64),
     Memory(u64),
 }
