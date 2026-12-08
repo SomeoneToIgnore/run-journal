@@ -124,7 +124,6 @@ impl StoredCompletion {
                     .map(StoredCall::of)
                     .collect::<Option<Vec<_>>>()?,
             ),
-            _ => return None,
         };
         Some(StoredCompletion {
             model: completion.model().to_owned(),

@@ -2,10 +2,8 @@ use std::sync::Arc;
 
 use runvil::effect::Round;
 use runvil::harness::{InferenceBroker, PieceSink};
-use runvil::model::{
-    Completion, CompletionOptions, Message, ModelBinding, ModelCatalog, ToolSchema,
-};
-use runvil::{BoxFuture, Error};
+use runvil::model::{Completion, CompletionOptions, Message, ModelBinding, ModelCatalog};
+use runvil::{BoxFuture, Error, ToolInfo};
 
 use crate::answer;
 use crate::session::Shared;
@@ -34,7 +32,7 @@ impl InferenceBroker for JournalBroker {
         &self,
         binding: ModelBinding,
         messages: Vec<Message>,
-        tools: Vec<ToolSchema>,
+        tools: Vec<Arc<ToolInfo>>,
         options: CompletionOptions,
         round: Round,
         on_piece: Option<PieceSink>,

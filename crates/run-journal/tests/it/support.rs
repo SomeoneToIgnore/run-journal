@@ -18,7 +18,7 @@ use runvil::harness::{
 use runvil::metrics::{CallMetrics, ClientTiming};
 use runvil::model::{
     Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ThinkingMode, ToolCall, ToolSchema, make_completion_error, phrase,
+    ModelInfo, ThinkingMode, ToolCall, make_completion_error, phrase,
 };
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
@@ -559,7 +559,7 @@ impl InferenceBroker for Script {
         &self,
         binding: ModelBinding,
         messages: Vec<Message>,
-        tools: Vec<ToolSchema>,
+        tools: Vec<Arc<ToolInfo>>,
         _options: CompletionOptions,
         _round: Round,
         _on_piece: Option<PieceSink>,
@@ -588,7 +588,7 @@ impl InferenceBroker for Script {
         self.started.send_modify(|started| *started += 1);
         let tool = tools
             .first()
-            .map(|tool| tool.name().to_owned())
+            .map(|tool| tool.effective_wire_name().into_owned())
             .unwrap_or_default();
         let mut released = self.released.subscribe();
         Box::pin(async move {
@@ -690,8 +690,8 @@ impl Pack for Keep {
         cx: ToolContext<'a>,
         _args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        let burst = *cx.tool() == self.burst.id;
-        let mut gate = if *cx.tool() == self.wait.id {
+        let burst = cx.tool().name() == self.burst.name;
+        let mut gate = if cx.tool().name() == self.wait.name {
             self.script.released.subscribe()
         } else {
             self.script.noted.subscribe()
@@ -832,8 +832,7 @@ fn desk(reads: &Arc<AtomicUsize>, script: &Arc<Script>) -> PackRegistry {
     let mut registry = PackRegistry::new();
     registry
         .insert(DESK_PACK, move |id: &PackId| {
-            let read = ToolInfo::new(
-                ToolId::parse(&format!("{id}/read"))?,
+            let read = ToolId::parse(&format!("{id}/read"))?.into_tool_info(
                 "Reads the notes on the desk.",
                 json!({ "type": "object", "properties": {} }),
             );
@@ -847,24 +846,24 @@ fn desk(reads: &Arc<AtomicUsize>, script: &Arc<Script>) -> PackRegistry {
         .unwrap();
     registry
         .insert(KEEP_PACK, move |id: &PackId| {
-            let hold = ToolInfo::new(
-                ToolId::parse(&format!("{id}/hold"))?,
-                "Holds until a stop is noted, and survives it.",
-                json!({ "type": "object", "properties": {} }),
-            )
-            .survives_stop(true);
-            let wait = ToolInfo::new(
-                ToolId::parse(&format!("{id}/wait"))?,
-                "Holds until it is released, and survives a stop.",
-                json!({ "type": "object", "properties": {} }),
-            )
-            .survives_stop(true);
-            let burst = ToolInfo::new(
-                ToolId::parse(&format!("{id}/burst"))?,
-                "Panics once a stop is noted, and survives it.",
-                json!({ "type": "object", "properties": {} }),
-            )
-            .survives_stop(true);
+            let hold = ToolId::parse(&format!("{id}/hold"))?
+                .into_tool_info(
+                    "Holds until a stop is noted, and survives it.",
+                    json!({ "type": "object", "properties": {} }),
+                )
+                .with_survives_stop(true);
+            let wait = ToolId::parse(&format!("{id}/wait"))?
+                .into_tool_info(
+                    "Holds until it is released, and survives a stop.",
+                    json!({ "type": "object", "properties": {} }),
+                )
+                .with_survives_stop(true);
+            let burst = ToolId::parse(&format!("{id}/burst"))?
+                .into_tool_info(
+                    "Panics once a stop is noted, and survives it.",
+                    json!({ "type": "object", "properties": {} }),
+                )
+                .with_survives_stop(true);
             let keep = Keep {
                 hold,
                 wait,
